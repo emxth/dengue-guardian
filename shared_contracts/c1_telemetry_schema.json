@@ -1,18 +1,17 @@
 {
   "$defs": {
     "DetectedObjects": {
-      "description": "Holds the exact counts of mosquito breeding-related containers \ndetected in a single camera frame. Matches the 5 classes trained \nin our YOLOv8s model.",
       "properties": {
         "bottle": {
           "default": 0,
-          "description": "Plastic/glass bottles",
+          "description": "Plastic or glass bottles",
           "minimum": 0,
           "title": "Bottle",
           "type": "integer"
         },
         "coconut_exocarp": {
           "default": 0,
-          "description": "Discarded coconut shells/husks",
+          "description": "Discarded coconut shells or husks",
           "minimum": 0,
           "title": "Coconut Exocarp",
           "type": "integer"
@@ -43,7 +42,6 @@
       "type": "object"
     }
   },
-  "description": "Master data contract for Component 1. Combines local sensor readings,\nexternal rainfall data, YOLO container counts, and final risk scores.",
   "properties": {
     "timestamp": {
       "format": "date-time",
@@ -87,6 +85,31 @@
     },
     "objects": {
       "$ref": "#/$defs/DetectedObjects"
+    },
+    "total_objects": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Total Objects",
+      "type": "integer"
+    },
+    "per_class_counts": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "title": "Per Class Counts",
+      "type": "object"
+    },
+    "avg_confidence": {
+      "default": 0.0,
+      "maximum": 100.0,
+      "minimum": 0.0,
+      "title": "Avg Confidence",
+      "type": "number"
+    },
+    "evidence_image_url": {
+      "default": "/static/evidence/latest_evidence.jpg",
+      "title": "Evidence Image Url",
+      "type": "string"
     },
     "environmental_breeding_risk": {
       "default": 0.0,
