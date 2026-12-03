@@ -1,21 +1,20 @@
-import sqlite3
 import json
-from typing import Optional, List, Dict, Any
+import sqlite3
+from typing import Any, Dict, List, Optional
 from config import DATABASE_PATH
-from core.schemas import TelemetryRecord
+from core.schemas import TelemetryRecord, default_class_counts
 
 
 def get_connection():
-    """Establishes a connection to the local SQLite database with WAL mode enabled."""
-    conn = sqlite3.connect(DATABASE_PATH)
-    # Row factory allows accessing columns by name like a dictionary, making API conversion easier
+    # Open a SQLite connection configured with WAL mode for concurrent reads and writes
+    conn = sqlite3.connect(DATABASE_PATH, timeout=10.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     return conn
 
 
 def initialize_schema():
-    """Creates the telemetry_logs table if it does not already exist."""
+    # Create telemetry_logs table and safely migrate new evidence metadata columns
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute("""
@@ -29,28 +28,47 @@ def initialize_schema():
             rainfall_mm REAL NOT NULL,
             weather_risk_score REAL NOT NULL,
             object_counts TEXT NOT NULL,
+            total_objects INTEGER NOT NULL DEFAULT 0,
+            per_class_counts TEXT NOT NULL DEFAULT '{}',
+            avg_confidence REAL NOT NULL DEFAULT 0.0,
+            evidence_image_url TEXT NOT NULL DEFAULT '/static/evidence/latest_evidence.jpg',
             environmental_breeding_risk REAL NOT NULL,
             risk_level TEXT NOT NULL
         )
     """)
+
+    # Apply non-destructive column additions if upgrading an existing database file
+    migrations = [
+        "ALTER TABLE telemetry_logs ADD COLUMN total_objects INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE telemetry_logs ADD COLUMN per_class_counts TEXT NOT NULL DEFAULT '{}'",
+        "ALTER TABLE telemetry_logs ADD COLUMN avg_confidence REAL NOT NULL DEFAULT 0.0",
+        "ALTER TABLE telemetry_logs ADD COLUMN evidence_image_url TEXT NOT NULL DEFAULT '/static/evidence/latest_evidence.jpg'",
+    ]
+    for stmt in migrations:
+        try:
+            cursor.execute(stmt)
+        except sqlite3.OperationalError:
+            pass
+
     conn.commit()
     conn.close()
 
 
 def insert_telemetry(record: TelemetryRecord):
-    """Inserts a validated Pydantic telemetry record into the SQLite database."""
+    # Persist a validated Pydantic telemetry record into SQLite WAL storage
     conn = get_connection()
     cursor = conn.cursor()
 
-    # Convert the nested Pydantic model into a JSON string for flat storage
     objects_json = record.objects.model_dump_json()
+    per_class_json = json.dumps(record.per_class_counts)
 
     cursor.execute("""
         INSERT INTO telemetry_logs (
-            timestamp, latitude, longitude, temperature, humidity, 
-            rainfall_mm, weather_risk_score, object_counts, 
+            timestamp, latitude, longitude, temperature, humidity,
+            rainfall_mm, weather_risk_score, object_counts, total_objects,
+            per_class_counts, avg_confidence, evidence_image_url,
             environmental_breeding_risk, risk_level
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, (
         record.timestamp.isoformat(),
         record.latitude,
@@ -60,8 +78,12 @@ def insert_telemetry(record: TelemetryRecord):
         record.rainfall_mm,
         record.weather_risk_score,
         objects_json,
+        record.total_objects,
+        per_class_json,
+        record.avg_confidence,
+        record.evidence_image_url,
         record.environmental_breeding_risk,
-        record.risk_level
+        record.risk_level,
     ))
 
     conn.commit()
@@ -69,7 +91,15 @@ def insert_telemetry(record: TelemetryRecord):
 
 
 def _row_to_dict(row: sqlite3.Row) -> Dict[str, Any]:
-    """Helper function to format a raw database row into a clean REST API dictionary."""
+    # Convert a raw SQLite row into a clean dictionary for FastAPI JSON responses
+    objects_dict = json.loads(row["object_counts"])
+    raw_per_class = json.loads(row["per_class_counts"] or "{}")
+    normalized_counts = default_class_counts()
+    for key in normalized_counts:
+        normalized_counts[key] = int(raw_per_class.get(key, 0))
+
+    total_objs = row["total_objects"] if row["total_objects"] else sum(objects_dict.values())
+
     return {
         "id": row["id"],
         "timestamp": row["timestamp"],
@@ -79,14 +109,18 @@ def _row_to_dict(row: sqlite3.Row) -> Dict[str, Any]:
         "humidity": row["humidity"],
         "rainfall_mm": row["rainfall_mm"],
         "weather_risk_score": row["weather_risk_score"],
-        "objects": json.loads(row["object_counts"]),  # Rehydrate JSON string back into a dict
+        "objects": objects_dict,
+        "total_objects": total_objs,
+        "per_class_counts": normalized_counts,
+        "avg_confidence": float(row["avg_confidence"] or 0.0),
+        "evidence_image_url": row["evidence_image_url"] or "/static/evidence/latest_evidence.jpg",
         "environmental_breeding_risk": row["environmental_breeding_risk"],
-        "risk_level": row["risk_level"]
+        "risk_level": row["risk_level"],
     }
 
 
 def fetch_latest_telemetry() -> Optional[Dict[str, Any]]:
-    """Retrieves the most recent telemetry and risk assessment record for the dashboard."""
+    # Fetch the newest telemetry and risk assessment record
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute("SELECT * FROM telemetry_logs ORDER BY id DESC LIMIT 1")
@@ -99,7 +133,7 @@ def fetch_latest_telemetry() -> Optional[Dict[str, Any]]:
 
 
 def fetch_telemetry_history(limit: int = 20) -> List[Dict[str, Any]]:
-    """Retrieves the most recent N telemetry records for historical plotting."""
+    # Fetch the most recent N telemetry records ordered newest first
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute("SELECT * FROM telemetry_logs ORDER BY id DESC LIMIT ?", (limit,))

@@ -1,23 +1,30 @@
-from pydantic import BaseModel, Field
 from datetime import datetime
+from typing import Dict
+from pydantic import BaseModel, Field
+
+
+def default_class_counts() -> Dict[str, int]:
+    # Return zeroed counts using clean display labels for the 5 trained classes
+    return {
+        "Bottle": 0,
+        "Tire": 0,
+        "Drain Inlet": 0,
+        "Coconut Exocarp": 0,
+        "Vase": 0,
+    }
+
 
 class DetectedObjects(BaseModel):
-    """
-    Holds the exact counts of mosquito breeding-related containers 
-    detected in a single camera frame. Matches the 5 classes trained 
-    in our YOLOv8s model.
-    """
-    bottle: int = Field(default=0, ge=0, description="Plastic/glass bottles")
-    coconut_exocarp: int = Field(default=0, ge=0, description="Discarded coconut shells/husks")
+    # Store container counts mapped to the 5 trained YOLOv8s classes
+    bottle: int = Field(default=0, ge=0, description="Plastic or glass bottles")
+    coconut_exocarp: int = Field(default=0, ge=0, description="Discarded coconut shells or husks")
     drain_inlet: int = Field(default=0, ge=0, description="Open or blocked surface drains")
     tire: int = Field(default=0, ge=0, description="Discarded vehicle tires")
     vase: int = Field(default=0, ge=0, description="Flower pots or vases")
 
+
 class TelemetryRecord(BaseModel):
-    """
-    Master data contract for Component 1. Combines local sensor readings,
-    external rainfall data, YOLO container counts, and final risk scores.
-    """
+    # Master Component 1 telemetry contract combining sensors, AI outputs, and evidence metadata
     timestamp: datetime = Field(default_factory=datetime.utcnow)
     latitude: float = Field(ge=-90.0, le=90.0)
     longitude: float = Field(ge=-180.0, le=180.0)
@@ -26,5 +33,9 @@ class TelemetryRecord(BaseModel):
     rainfall_mm: float = Field(default=0.0, description="Recent rainfall in mm from Weather API")
     weather_risk_score: float = Field(default=0.0, ge=0.0, le=1.0)
     objects: DetectedObjects = Field(default_factory=DetectedObjects)
+    total_objects: int = Field(default=0, ge=0)
+    per_class_counts: Dict[str, int] = Field(default_factory=default_class_counts)
+    avg_confidence: float = Field(default=0.0, ge=0.0, le=100.0)
+    evidence_image_url: str = Field(default="/static/evidence/latest_evidence.jpg")
     environmental_breeding_risk: float = Field(default=0.0, ge=0.0, le=1.0)
-    risk_level: str = Field(default="Pending")  # Expected: "Low", "Medium", or "High"
+    risk_level: str = Field(default="Pending")
