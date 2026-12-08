@@ -11,12 +11,21 @@ import { Ionicons } from "@expo/vector-icons";
 import { DengueGuardianColors } from "../../../shared/theme/colors";
 import { fetchLatestRiskAssessment } from "../../../shared/api/edgeApiClient";
 
+// Define the 5 trained YOLOv8s ONNX classes in exact backend display order
+const ALIGNED_ONNX_CLASSES = [
+  { displayKey: "Bottle", fallbackKey: "bottle" },
+  { displayKey: "Tire", fallbackKey: "tire" },
+  { displayKey: "Drain Inlet", fallbackKey: "drain_inlet" },
+  { displayKey: "Coconut Exocarp", fallbackKey: "coconut_exocarp" },
+  { displayKey: "Vase", fallbackKey: "vase" },
+];
+
 export default function PHIDashboardScreen({ navigation }) {
   const [telemetry, setTelemetry] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
-  // Polls the edge node API for the latest decision fusion JSON
+  // Poll the edge node API for the latest decision fusion JSON
   const loadData = async () => {
     const data = await fetchLatestRiskAssessment();
     if (data) {
@@ -38,7 +47,7 @@ export default function PHIDashboardScreen({ navigation }) {
     loadData();
   };
 
-  // Loading State while making the initial network request to the Pi
+  // Show loading indicator while making the initial network request to the Pi
   if (loading) {
     return (
       <View className="flex-1 bg-background justify-center items-center">
@@ -49,36 +58,30 @@ export default function PHIDashboardScreen({ navigation }) {
       </View>
     );
   }
- 
-  // DATA MAPPING
-  // Directly mapped to the flat TelemetryRecord schema from schemas.py
+
+  // Extract flat microclimate and risk fields from TelemetryRecord
   const temperature = telemetry?.temperature ?? 0.0;
   const humidity = telemetry?.humidity ?? 0.0;
   const rainfall = telemetry?.rainfall_mm ?? 0.0;
-  
-  // Convert risk level to uppercase (e.g., "High" -> "HIGH")
   const riskTier = (telemetry?.risk_level ?? "PENDING").toUpperCase();
-  
-  // Final combined risk score (0.0 to 1.0)
   const riskScore = telemetry?.environmental_breeding_risk ?? 0.0;
-  
-  // Weather suitability score (0.0 to 1.0)
   const weatherSuitability = telemetry?.weather_risk_score ?? 0.0;
 
-  // Calculate object count from the 'objects' Pydantic model returned by YOLO
-  const objectsDict = telemetry?.objects || {};
-  const totalObjects = Object.values(objectsDict).reduce(
-    (sum, count) => sum + (Number(count) || 0), 0
-  );
-  
-  // Dynamic 3-tier color logic
+  // Bind directly to aligned per_class_counts returned by the updated backend
+  const perClassCounts = telemetry?.per_class_counts || {};
+  const rawObjects = telemetry?.objects || {};
+  const totalObjects =
+    telemetry?.total_objects ??
+    Object.values(rawObjects).reduce((sum, count) => sum + (Number(count) || 0), 0);
+
+  // Return semantic color for Low, Medium, or High risk tiers
   const getRiskColor = (tier) => {
-    if (tier === "HIGH") return DengueGuardianColors.riskHigh || "#EF4444"; // Red
-    if (tier === "MEDIUM") return "#F59E0B"; // Amber
-    return DengueGuardianColors.riskCleared || "#10B981"; // Green
+    if (tier === "HIGH") return DengueGuardianColors.riskHigh;
+    if (tier === "MEDIUM") return DengueGuardianColors.riskMedium;
+    return DengueGuardianColors.riskCleared;
   };
 
-  // Strict backend-aligned Weather AI boundary logic
+  // Map Weather AI suitability score to categorical tier label
   const getWeatherTierLabel = (score) => {
     if (score >= 0.65) return "High";
     if (score >= 0.35) return "Medium";
@@ -95,7 +98,7 @@ export default function PHIDashboardScreen({ navigation }) {
       showsVerticalScrollIndicator={false}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
     >
-      {/* Header Profile Section */}
+      {/* Header Profile & Quick Alerts Shortcut */}
       <View className="flex-row items-center justify-between mb-4">
         <View>
           <Text className="text-2xl font-black text-darkBase tracking-tight">
@@ -105,8 +108,16 @@ export default function PHIDashboardScreen({ navigation }) {
             Environmental Surveillance Overview
           </Text>
         </View>
-        <View className="w-10 h-10 rounded-full bg-slate-200 border border-slate-300 items-center justify-center overflow-hidden">
-          <Ionicons name="person" size={20} color={DengueGuardianColors.textMuted} />
+        <View className="flex-row items-center">
+          <TouchableOpacity
+            onPress={() => navigation?.navigate("RiskAlertsScreen")}
+            className="w-10 h-10 rounded-full bg-mintSurface border border-primary/30 items-center justify-center mr-2"
+          >
+            <Ionicons name="notifications-outline" size={20} color={DengueGuardianColors.primary} />
+          </TouchableOpacity>
+          <View className="w-10 h-10 rounded-full bg-slate-200 border border-slate-300 items-center justify-center overflow-hidden">
+            <Ionicons name="person" size={20} color={DengueGuardianColors.textMuted} />
+          </View>
         </View>
       </View>
 
@@ -119,7 +130,9 @@ export default function PHIDashboardScreen({ navigation }) {
           </Text>
         </View>
         <Text className="text-[11px] font-mono text-textMuted">
-          {telemetry?.latitude ? `${Number(telemetry.latitude).toFixed(4)}° N, ${Number(telemetry.longitude).toFixed(4)}° E` : "Awaiting GPS..."}
+          {telemetry?.latitude
+            ? `${Number(telemetry.latitude).toFixed(4)}° N, ${Number(telemetry.longitude).toFixed(4)}° E`
+            : "Awaiting GPS..."}
         </Text>
       </View>
 
@@ -132,15 +145,14 @@ export default function PHIDashboardScreen({ navigation }) {
           {isHighRisk && (
             <View className="flex-row items-center bg-rose-50 px-2 py-0.5 rounded-full border border-rose-200">
               <Ionicons name="warning-outline" size={12} color={currentRiskColor} />
-              <Text className="text-[10px] font-bold ml-1" style={{ color: currentRiskColor }}>Alert</Text>
+              <Text className="text-[10px] font-bold ml-1" style={{ color: currentRiskColor }}>
+                Alert
+              </Text>
             </View>
           )}
         </View>
 
-        <Text
-          className="text-4xl font-black tracking-tight my-1"
-          style={{ color: currentRiskColor }}
-        >
+        <Text className="text-4xl font-black tracking-tight my-1" style={{ color: currentRiskColor }}>
           {riskTier}
         </Text>
 
@@ -162,9 +174,7 @@ export default function PHIDashboardScreen({ navigation }) {
           <View className="w-7 h-7 rounded-full bg-mintSurface items-center justify-center mb-1">
             <Ionicons name="thermometer-outline" size={15} color={DengueGuardianColors.primary} />
           </View>
-          <Text className="text-base font-bold text-darkBase">
-            {Number(temperature).toFixed(1)}°C
-          </Text>
+          <Text className="text-base font-bold text-darkBase">{Number(temperature).toFixed(1)}°C</Text>
           <Text className="text-[11px] text-textMuted mt-1">Temp</Text>
         </View>
 
@@ -172,9 +182,7 @@ export default function PHIDashboardScreen({ navigation }) {
           <View className="w-7 h-7 rounded-full bg-mintSurface items-center justify-center mb-1">
             <Ionicons name="water-outline" size={15} color={DengueGuardianColors.primary} />
           </View>
-          <Text className="text-base font-bold text-darkBase">
-            {Number(humidity).toFixed(0)}%
-          </Text>
+          <Text className="text-base font-bold text-darkBase">{Number(humidity).toFixed(0)}%</Text>
           <Text className="text-[11px] text-textMuted mt-1">Humidity</Text>
         </View>
 
@@ -182,22 +190,18 @@ export default function PHIDashboardScreen({ navigation }) {
           <View className="w-7 h-7 rounded-full bg-mintSurface items-center justify-center mb-1">
             <Ionicons name="rainy-outline" size={15} color={DengueGuardianColors.primary} />
           </View>
-          <Text className="text-base font-bold text-darkBase">
-            {Number(rainfall).toFixed(2)}mm
-          </Text>
+          <Text className="text-base font-bold text-darkBase">{Number(rainfall).toFixed(2)}mm</Text>
           <Text className="text-[11px] text-textMuted mt-1">Rainfall</Text>
         </View>
       </View>
 
-      {/* AI Assessment Summary Card */}
+      {/* AI Assessment & Aligned 5-Class Breakdown Card */}
       <View className="bg-surface border border-slate-200 rounded-xl p-4 mb-4 shadow-sm">
         <View className="flex-row items-center mb-3">
           <View className="w-7 h-7 rounded-full bg-mintSurface items-center justify-center mr-2">
             <Ionicons name="hardware-chip-outline" size={15} color={DengueGuardianColors.primary} />
           </View>
-          <Text className="text-sm font-bold text-darkBase">
-            AI Assessment
-          </Text>
+          <Text className="text-sm font-bold text-darkBase">AI Assessment</Text>
         </View>
 
         <View className="flex-row items-center justify-between py-2 border-b border-slate-100">
@@ -206,7 +210,7 @@ export default function PHIDashboardScreen({ navigation }) {
             <Text className="text-xs text-textMuted ml-2">Weather Risk</Text>
           </View>
           <Text className="text-xs font-bold text-darkBase">
-             {(weatherSuitability * 100).toFixed(1)}% ({getWeatherTierLabel(weatherSuitability)})
+            {(weatherSuitability * 100).toFixed(1)}% ({getWeatherTierLabel(weatherSuitability)})
           </Text>
         </View>
 
@@ -215,34 +219,43 @@ export default function PHIDashboardScreen({ navigation }) {
             <Ionicons name="eye-outline" size={14} color="#64748B" />
             <Text className="text-xs text-textMuted ml-2">Detected Objects</Text>
           </View>
-          <Text className="text-xs font-bold text-darkBase">
-            {totalObjects}
-          </Text>
+          <Text className="text-xs font-bold text-darkBase">{totalObjects}</Text>
         </View>
 
-        <View className="flex-row items-center justify-between pt-2">
+        <View className="flex-row items-center justify-between py-2 border-b border-slate-100">
           <View className="flex-row items-center">
             <Ionicons name="shield-checkmark-outline" size={14} color="#64748B" />
             <Text className="text-xs text-textMuted ml-2">Overall Risk</Text>
           </View>
-          <Text
-            className="text-xs font-black"
-            style={{ color: currentRiskColor }}
-          >
+          <Text className="text-xs font-black" style={{ color: currentRiskColor }}>
             {riskTier}
           </Text>
         </View>
+
+        {/* Render aligned 5 ONNX class count pills */}
+        <View className="flex-row flex-wrap mt-3">
+          {ALIGNED_ONNX_CLASSES.map((cls) => {
+            const count = perClassCounts[cls.displayKey] ?? rawObjects[cls.fallbackKey] ?? 0;
+            return (
+              <View
+                key={cls.displayKey}
+                className="bg-mintSurface/70 border border-primary/20 rounded-lg px-2.5 py-1 mr-2 mb-1.5 flex-row items-center"
+              >
+                <Text className="text-[11px] font-semibold text-darkBase mr-1.5">{cls.displayKey}:</Text>
+                <Text className="text-[11px] font-black text-primary">{count}</Text>
+              </View>
+            );
+          })}
+        </View>
       </View>
 
-      {/* Transition Button for passing 'telemetry' object down to the detail screen */}
+      {/* Primary Action Button to Decision Fusion Detail Screen */}
       <TouchableOpacity
         onPress={() => navigation?.navigate("RiskDetailScreen", { telemetry })}
         className="bg-primary py-3.5 rounded-xl items-center shadow-sm active:bg-secondary flex-row justify-center"
       >
         <Ionicons name="analytics-outline" size={18} color="#FFFFFF" style={{ marginRight: 8 }} />
-        <Text className="text-white font-bold text-sm">
-          Inspect Detection Evidence
-        </Text>
+        <Text className="text-white font-bold text-sm">Inspect Detection Evidence</Text>
       </TouchableOpacity>
     </ScrollView>
   );
