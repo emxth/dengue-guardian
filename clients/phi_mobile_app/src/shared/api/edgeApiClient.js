@@ -5,6 +5,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 export const API_BASE_URL = "http://192.168.1.137:8000";
 
 const TELEMETRY_CACHE_KEY = "dengue_guardian_latest_telemetry_v1";
+const ALERTS_CACHE_KEY = "dengue_guardian_risk_alerts_v1";
 
 // Wrap fetch with an AbortController timeout so offline Pi checks fail fast in 3.5s
 const fetchWithTimeout = async (url, options = {}, timeoutMs = 3500) => {
@@ -37,6 +38,30 @@ export const loadCachedTelemetry = async () => {
     return raw ? JSON.parse(raw) : null;
   } catch (error) {
     console.warn("[EdgeCache] Failed to read telemetry cache:", error.message);
+    return null;
+  }
+};
+
+// Save the latest fetched alerts list to AsyncStorage for offline field reference
+export const saveCachedAlerts = async (alertsList) => {
+  try {
+    const cacheEntry = {
+      alerts: alertsList,
+      cachedAt: new Date().toISOString(),
+    };
+    await AsyncStorage.setItem(ALERTS_CACHE_KEY, JSON.stringify(cacheEntry));
+  } catch (error) {
+    console.warn("[EdgeCache] Failed to write alerts cache:", error.message);
+  }
+};
+
+// Load locally cached alerts when the Raspberry Pi node is unreachable
+export const loadCachedAlerts = async () => {
+  try {
+    const raw = await AsyncStorage.getItem(ALERTS_CACHE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch (error) {
+    console.warn("[EdgeCache] Failed to read alerts cache:", error.message);
     return null;
   }
 };
@@ -81,7 +106,7 @@ export const fetchNodeHealth = async () => {
   }
 };
 
-// Fetch active and historical breeding risk alerts filtered by severity tier
+// Fetch active and historical breeding risk alerts and cache full list locally
 export const fetchRiskAlerts = async (riskLevel = "All") => {
   try {
     const query = riskLevel && riskLevel !== "All" ? `?risk_level=${encodeURIComponent(riskLevel)}` : "";
@@ -92,10 +117,24 @@ export const fetchRiskAlerts = async (riskLevel = "All") => {
       throw new Error(`Alerts API error: ${response.status}`);
     }
     const data = await response.json();
-    return data.alerts || [];
+    const alerts = data.alerts || [];
+    if (!riskLevel || riskLevel === "All") {
+      await saveCachedAlerts(alerts);
+    }
+    return { alerts, isOnline: true };
   } catch (error) {
-    console.warn("[EdgeAPI] Alerts fetch failed:", error.message);
-    return [];
+    console.warn("[EdgeAPI] Alerts fetch failed, checking local cache:", error.message);
+    const cached = await loadCachedAlerts();
+    const allCached = cached?.alerts || [];
+    const filtered =
+      !riskLevel || riskLevel === "All"
+        ? allCached
+        : allCached.filter((item) => String(item.risk_level).toLowerCase() === riskLevel.toLowerCase());
+    return {
+      alerts: filtered,
+      isOnline: false,
+      cachedAt: cached?.cachedAt || null,
+    };
   }
 };
 
