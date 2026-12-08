@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import {
   View,
   Text,
@@ -9,7 +9,10 @@ import {
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { DengueGuardianColors } from "../../../shared/theme/colors";
-import { fetchLatestRiskAssessment } from "../../../shared/api/edgeApiClient";
+import {
+  fetchLatestRiskAssessment,
+  loadCachedTelemetry,
+} from "../../../shared/api/edgeApiClient";
 
 // Define the 5 trained YOLOv8s ONNX classes in exact backend display order
 const ALIGNED_ONNX_CLASSES = [
@@ -22,32 +25,58 @@ const ALIGNED_ONNX_CLASSES = [
 
 export default function PHIDashboardScreen({ navigation }) {
   const [telemetry, setTelemetry] = useState(null);
+  const [isOnline, setIsOnline] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
-  // Poll the edge node API for the latest decision fusion JSON
-  const loadData = async () => {
-    const data = await fetchLatestRiskAssessment();
-    if (data) {
-      setTelemetry(data);
+  // Format ISO timestamp into a readable local clock string for offline status banners
+  const formatSyncTime = (isoString) => {
+    if (!isoString) return "";
+    const parsed = new Date(isoString);
+    if (Number.isNaN(parsed.getTime())) return "";
+    return parsed.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  };
+
+  // Poll the live Raspberry Pi first and fall back to AsyncStorage cache if offline
+  const loadData = useCallback(async () => {
+    const liveData = await fetchLatestRiskAssessment();
+    if (liveData) {
+      setTelemetry(liveData);
+      setIsOnline(true);
+      setLastSyncedAt(liveData.timestamp || new Date().toISOString());
+    } else {
+      setIsOnline(false);
+      const cached = await loadCachedTelemetry();
+      if (cached?.data) {
+        setTelemetry(cached.data);
+        setLastSyncedAt(cached.cachedAt || cached.data.timestamp);
+      }
     }
     setLoading(false);
     setRefreshing(false);
-  };
+  }, []);
 
   useEffect(() => {
+    // Hydrate immediately from local cache on launch, then poll the Pi every 5 seconds
+    loadCachedTelemetry().then((cached) => {
+      if (cached?.data) {
+        setTelemetry(cached.data);
+        setLastSyncedAt(cached.cachedAt || cached.data.timestamp);
+      }
+    });
+
     loadData();
-    // Refresh telemetry every 5 seconds for the live physical deployment demo
     const interval = setInterval(loadData, 5000);
     return () => clearInterval(interval);
-  }, []);
+  }, [loadData]);
 
   const onRefresh = () => {
     setRefreshing(true);
     loadData();
   };
 
-  // Show loading indicator while making the initial network request to the Pi
+  // Show loading indicator only during the initial connection check
   if (loading) {
     return (
       <View className="flex-1 bg-background justify-center items-center">
@@ -59,23 +88,25 @@ export default function PHIDashboardScreen({ navigation }) {
     );
   }
 
-  // Extract flat microclimate and risk fields from TelemetryRecord
-  const temperature = telemetry?.temperature ?? 0.0;
-  const humidity = telemetry?.humidity ?? 0.0;
-  const rainfall = telemetry?.rainfall_mm ?? 0.0;
-  const riskTier = (telemetry?.risk_level ?? "PENDING").toUpperCase();
-  const riskScore = telemetry?.environmental_breeding_risk ?? 0.0;
-  const weatherSuitability = telemetry?.weather_risk_score ?? 0.0;
+  const hasData = telemetry !== null;
+  const temperature = hasData ? Number(telemetry.temperature ?? 0).toFixed(1) : "--";
+  const humidity = hasData ? Number(telemetry.humidity ?? 0).toFixed(0) : "--";
+  const rainfall = hasData ? Number(telemetry.rainfall_mm ?? 0).toFixed(2) : "--";
 
-  // Bind directly to aligned per_class_counts returned by the updated backend
+  const riskTier = hasData ? (telemetry.risk_level ?? "PENDING").toUpperCase() : "OFFLINE";
+  const riskScore = hasData ? (telemetry.environmental_breeding_risk ?? 0.0) : 0.0;
+  const weatherSuitability = hasData ? (telemetry.weather_risk_score ?? 0.0) : 0.0;
+
   const perClassCounts = telemetry?.per_class_counts || {};
   const rawObjects = telemetry?.objects || {};
-  const totalObjects =
-    telemetry?.total_objects ??
-    Object.values(rawObjects).reduce((sum, count) => sum + (Number(count) || 0), 0);
+  const totalObjects = hasData
+    ? (telemetry.total_objects ??
+      Object.values(rawObjects).reduce((sum, count) => sum + (Number(count) || 0), 0))
+    : "--";
 
-  // Return semantic color for Low, Medium, or High risk tiers
+  // Return semantic color for Low, Medium, High, or Offline states
   const getRiskColor = (tier) => {
+    if (tier === "OFFLINE") return DengueGuardianColors.textMuted;
     if (tier === "HIGH") return DengueGuardianColors.riskHigh;
     if (tier === "MEDIUM") return DengueGuardianColors.riskMedium;
     return DengueGuardianColors.riskCleared;
@@ -90,6 +121,19 @@ export default function PHIDashboardScreen({ navigation }) {
 
   const isHighRisk = riskTier === "HIGH";
   const currentRiskColor = getRiskColor(riskTier);
+
+  // Compute dynamic node connectivity badge styling and label
+  const statusDotColor = isOnline
+    ? DengueGuardianColors.riskCleared
+    : hasData
+      ? DengueGuardianColors.riskMedium
+      : DengueGuardianColors.riskHigh;
+
+  const statusText = isOnline
+    ? "System Status: Active (RPi-4)"
+    : hasData
+      ? `System Status: Offline (Cached ${formatSyncTime(lastSyncedAt)})`
+      : "System Status: Offline (Pi Unreachable)";
 
   return (
     <ScrollView
@@ -121,18 +165,24 @@ export default function PHIDashboardScreen({ navigation }) {
         </View>
       </View>
 
-      {/* Edge Node Online Status Pill */}
-      <View className="flex-row items-center justify-between bg-surface border border-slate-200 rounded-xl px-4 py-2.5 mb-4 shadow-sm">
-        <View className="flex-row items-center">
-          <View className="w-2.5 h-2.5 rounded-full bg-riskCleared mr-2" />
-          <Text className="text-xs font-semibold text-darkBase">
-            System Status: Active (RPi-4)
+      {/* Dynamic Edge Node Connectivity Status Pill */}
+      <View
+        className="flex-row items-center justify-between bg-surface border rounded-xl px-4 py-2.5 mb-4 shadow-sm"
+        style={{ borderColor: isOnline ? DengueGuardianColors.borderLight : statusDotColor }}
+      >
+        <View className="flex-row items-center flex-1 mr-2">
+          <View
+            className="w-2.5 h-2.5 rounded-full mr-2"
+            style={{ backgroundColor: statusDotColor }}
+          />
+          <Text className="text-xs font-semibold text-darkBase" numberOfLines={1}>
+            {statusText}
           </Text>
         </View>
         <Text className="text-[11px] font-mono text-textMuted">
           {telemetry?.latitude
             ? `${Number(telemetry.latitude).toFixed(4)}° N, ${Number(telemetry.longitude).toFixed(4)}° E`
-            : "Awaiting GPS..."}
+            : "No GPS"}
         </Text>
       </View>
 
@@ -140,7 +190,7 @@ export default function PHIDashboardScreen({ navigation }) {
       <View className="bg-surface border border-slate-200 rounded-2xl p-5 mb-4 shadow-sm relative overflow-hidden">
         <View className="flex-row items-center justify-between mb-2">
           <Text className="text-[11px] font-black tracking-wider text-textMuted">
-            CURRENT BREEDING RISK
+            {isOnline ? "CURRENT BREEDING RISK" : hasData ? "LAST RECORDED BREEDING RISK" : "BREEDING RISK UNAVAILABLE"}
           </Text>
           {isHighRisk && (
             <View className="flex-row items-center bg-rose-50 px-2 py-0.5 rounded-full border border-rose-200">
@@ -156,12 +206,12 @@ export default function PHIDashboardScreen({ navigation }) {
           {riskTier}
         </Text>
 
-        {/* Horizontal Risk Bar Indicator relative to riskScore 0.0 - 1.0 */}
+        {/* Horizontal Risk Bar Indicator */}
         <View className="w-full bg-slate-100 h-2.5 rounded-full mt-3 overflow-hidden">
           <View
             className="h-full rounded-full"
             style={{
-              width: `${Math.min(100, Math.max(5, riskScore * 100))}%`,
+              width: hasData ? `${Math.min(100, Math.max(5, riskScore * 100))}%` : "0%",
               backgroundColor: currentRiskColor,
             }}
           />
@@ -174,7 +224,9 @@ export default function PHIDashboardScreen({ navigation }) {
           <View className="w-7 h-7 rounded-full bg-mintSurface items-center justify-center mb-1">
             <Ionicons name="thermometer-outline" size={15} color={DengueGuardianColors.primary} />
           </View>
-          <Text className="text-base font-bold text-darkBase">{Number(temperature).toFixed(1)}°C</Text>
+          <Text className="text-base font-bold text-darkBase">
+            {hasData ? `${temperature}°C` : "--"}
+          </Text>
           <Text className="text-[11px] text-textMuted mt-1">Temp</Text>
         </View>
 
@@ -182,7 +234,9 @@ export default function PHIDashboardScreen({ navigation }) {
           <View className="w-7 h-7 rounded-full bg-mintSurface items-center justify-center mb-1">
             <Ionicons name="water-outline" size={15} color={DengueGuardianColors.primary} />
           </View>
-          <Text className="text-base font-bold text-darkBase">{Number(humidity).toFixed(0)}%</Text>
+          <Text className="text-base font-bold text-darkBase">
+            {hasData ? `${humidity}%` : "--"}
+          </Text>
           <Text className="text-[11px] text-textMuted mt-1">Humidity</Text>
         </View>
 
@@ -190,7 +244,9 @@ export default function PHIDashboardScreen({ navigation }) {
           <View className="w-7 h-7 rounded-full bg-mintSurface items-center justify-center mb-1">
             <Ionicons name="rainy-outline" size={15} color={DengueGuardianColors.primary} />
           </View>
-          <Text className="text-base font-bold text-darkBase">{Number(rainfall).toFixed(2)}mm</Text>
+          <Text className="text-base font-bold text-darkBase">
+            {hasData ? `${rainfall}mm` : "--"}
+          </Text>
           <Text className="text-[11px] text-textMuted mt-1">Rainfall</Text>
         </View>
       </View>
@@ -210,7 +266,9 @@ export default function PHIDashboardScreen({ navigation }) {
             <Text className="text-xs text-textMuted ml-2">Weather Risk</Text>
           </View>
           <Text className="text-xs font-bold text-darkBase">
-            {(weatherSuitability * 100).toFixed(1)}% ({getWeatherTierLabel(weatherSuitability)})
+            {hasData
+              ? `${(weatherSuitability * 100).toFixed(1)}% (${getWeatherTierLabel(weatherSuitability)})`
+              : "--"}
           </Text>
         </View>
 
@@ -235,7 +293,9 @@ export default function PHIDashboardScreen({ navigation }) {
         {/* Render aligned 5 ONNX class count pills */}
         <View className="flex-row flex-wrap mt-3">
           {ALIGNED_ONNX_CLASSES.map((cls) => {
-            const count = perClassCounts[cls.displayKey] ?? rawObjects[cls.fallbackKey] ?? 0;
+            const count = hasData
+              ? (perClassCounts[cls.displayKey] ?? rawObjects[cls.fallbackKey] ?? 0)
+              : "--";
             return (
               <View
                 key={cls.displayKey}
@@ -251,11 +311,16 @@ export default function PHIDashboardScreen({ navigation }) {
 
       {/* Primary Action Button to Decision Fusion Detail Screen */}
       <TouchableOpacity
-        onPress={() => navigation?.navigate("RiskDetailScreen", { telemetry })}
-        className="bg-primary py-3.5 rounded-xl items-center shadow-sm active:bg-secondary flex-row justify-center"
+        disabled={!hasData}
+        onPress={() => navigation?.navigate("RiskDetailScreen", { telemetry, isOnline })}
+        className={`py-3.5 rounded-xl items-center shadow-sm flex-row justify-center ${
+          hasData ? "bg-primary active:bg-secondary" : "bg-slate-300"
+        }`}
       >
         <Ionicons name="analytics-outline" size={18} color="#FFFFFF" style={{ marginRight: 8 }} />
-        <Text className="text-white font-bold text-sm">Inspect Detection Evidence</Text>
+        <Text className="text-white font-bold text-sm">
+          {hasData ? "Inspect Detection Evidence" : "Awaiting First Edge Connection"}
+        </Text>
       </TouchableOpacity>
     </ScrollView>
   );
