@@ -13,6 +13,7 @@ import {
   fetchLatestRiskAssessment,
   loadCachedTelemetry,
 } from "../../../shared/api/edgeApiClient";
+import EdgeNodeMapCard from "../components/EdgeNodeMapCard";
 
 // Define the 5 trained YOLOv8s ONNX classes in exact backend display order
 const ALIGNED_ONNX_CLASSES = [
@@ -250,6 +251,13 @@ export default function PHIDashboardScreen({ navigation }) {
           <Text className="text-[11px] text-textMuted mt-1">Rainfall</Text>
         </View>
       </View>
+
+      {/* Embedded Component 1 Geospatial Map Card (Isolated from Teammate's Risk Map Tab) */}
+      <EdgeNodeMapCard
+        telemetry={telemetry}
+        isOnline={isOnline}
+        onViewEvidence={() => navigation?.navigate("DetectionEvidenceScreen", { telemetry, isOnline })}
+      />
 
       {/* AI Assessment & Aligned 5-Class Breakdown Card */}
       <View className="bg-surface border border-slate-200 rounded-xl p-4 mb-4 shadow-sm">
