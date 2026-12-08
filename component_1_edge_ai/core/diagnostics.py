@@ -3,7 +3,7 @@ import time
 from typing import Any, Dict
 import psutil
 from config import MOCK_HARDWARE
-from core.db_manager import get_connection
+from core.db_manager import fetch_latest_telemetry, get_connection
 
 # Store live sensor states and latest per-stage pipeline timings across threads
 _state_lock = threading.Lock()
@@ -47,7 +47,6 @@ def get_cpu_temperature_c() -> float:
         with open("/sys/class/thermal/thermal_zone0/temp", "r", encoding="utf-8") as f:
             return round(float(f.read().strip()) / 1000.0, 1)
     except Exception:
-        # Try psutil sensor readings if available on Linux, otherwise return safe fallback
         try:
             temps = psutil.sensors_temperatures()
             if temps:
@@ -75,6 +74,20 @@ def collect_system_health() -> Dict[str, Any]:
     # Gather Raspberry Pi hardware metrics, sensor states, and pipeline stage latencies
     with _state_lock:
         snapshot = dict(_runtime_metrics)
+
+    # Hydrate initial startup health from the last saved SQLite row before Cycle 1 finishes
+    if snapshot["total_cycle_ms"] == 0.0:
+        latest = fetch_latest_telemetry()
+        if latest:
+            snapshot["sensor_read_ms"] = latest.get("sensor_read_ms", 0.0)
+            snapshot["weather_ai_ms"] = latest.get("weather_ai_ms", 0.0)
+            snapshot["vision_onnx_ms"] = latest.get("vision_onnx_ms", 0.0)
+            snapshot["fusion_ms"] = latest.get("fusion_ms", 0.0)
+            snapshot["total_cycle_ms"] = latest.get("total_cycle_ms", 0.0)
+            if not MOCK_HARDWARE:
+                snapshot["dht22_status"] = "Online"
+                has_fix = latest.get("latitude", 0.0) != 0.0 or latest.get("longitude", 0.0) != 0.0
+                snapshot["gps_status"] = "Locked" if has_fix else "No Satellite Fix"
 
     cpu_temp = get_cpu_temperature_c()
     ram_percent = round(float(psutil.virtual_memory().percent), 1)
