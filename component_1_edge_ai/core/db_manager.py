@@ -1,3 +1,4 @@
+from datetime import datetime
 import json
 import sqlite3
 from typing import Any, Dict, List, Optional
@@ -14,7 +15,7 @@ def get_connection():
 
 
 def initialize_schema():
-    # Create telemetry_logs table and safely migrate new evidence metadata columns
+    # Create telemetry_logs, alerts, and detection_feedback tables if they do not exist
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute("""
@@ -34,6 +35,32 @@ def initialize_schema():
             evidence_image_url TEXT NOT NULL DEFAULT '/static/evidence/latest_evidence.jpg',
             environmental_breeding_risk REAL NOT NULL,
             risk_level TEXT NOT NULL
+        )
+    """)
+
+    # Create alerts table to store Medium and High breeding risk warnings for display
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS alerts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp TEXT NOT NULL,
+            zone_name TEXT NOT NULL,
+            latitude REAL NOT NULL,
+            longitude REAL NOT NULL,
+            risk_level TEXT NOT NULL,
+            risk_score REAL NOT NULL,
+            object_count INTEGER NOT NULL DEFAULT 0,
+            summary TEXT NOT NULL
+        )
+    """)
+
+    # Create detection_feedback table to store PHI visual verification reviews
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS detection_feedback (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp TEXT NOT NULL,
+            is_accurate INTEGER NOT NULL,
+            false_positive_notes TEXT NOT NULL DEFAULT '',
+            phi_id TEXT NOT NULL DEFAULT 'PHI-01'
         )
     """)
 
@@ -91,7 +118,7 @@ def insert_telemetry(record: TelemetryRecord):
 
 
 def _row_to_dict(row: sqlite3.Row) -> Dict[str, Any]:
-    # Convert a raw SQLite row into a clean dictionary for FastAPI JSON responses
+    # Convert a raw SQLite telemetry row into a clean dictionary for FastAPI JSON responses
     objects_dict = json.loads(row["object_counts"])
     raw_per_class = json.loads(row["per_class_counts"] or "{}")
     normalized_counts = default_class_counts()
@@ -141,3 +168,70 @@ def fetch_telemetry_history(limit: int = 20) -> List[Dict[str, Any]]:
     conn.close()
 
     return [_row_to_dict(r) for r in rows]
+
+
+def insert_alert(
+    zone_name: str,
+    latitude: float,
+    longitude: float,
+    risk_level: str,
+    risk_score: float,
+    object_count: int,
+    summary: str,
+) -> int:
+    # Insert a new breeding risk alert into SQLite and return its generated ID
+    conn = get_connection()
+    cursor = conn.cursor()
+    ts = datetime.utcnow().isoformat()
+    cursor.execute("""
+        INSERT INTO alerts (
+            timestamp, zone_name, latitude, longitude,
+            risk_level, risk_score, object_count, summary
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    """, (ts, zone_name, latitude, longitude, risk_level, risk_score, object_count, summary))
+    alert_id = cursor.lastrowid
+    conn.commit()
+    conn.close()
+    return alert_id
+
+
+def fetch_alerts(risk_level: Optional[str] = None) -> List[Dict[str, Any]]:
+    # Retrieve breeding risk alerts filtered optionally by High or Medium severity
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    query = "SELECT * FROM alerts WHERE 1=1"
+    params: List[Any] = []
+
+    if risk_level and risk_level.lower() != "all":
+        query += " AND LOWER(risk_level) = ?"
+        params.append(risk_level.lower())
+
+    query += " ORDER BY id DESC LIMIT 50"
+    cursor.execute(query, params)
+    rows = cursor.fetchall()
+    conn.close()
+
+    return [dict(r) for r in rows]
+
+
+def insert_detection_feedback(is_accurate: bool, false_positive_notes: str, phi_id: str) -> Dict[str, Any]:
+    # Persist PHI detection accuracy review into the detection_feedback table
+    conn = get_connection()
+    cursor = conn.cursor()
+    ts = datetime.utcnow().isoformat()
+    cursor.execute("""
+        INSERT INTO detection_feedback (timestamp, is_accurate, false_positive_notes, phi_id)
+        VALUES (?, ?, ?, ?)
+    """, (ts, int(is_accurate), false_positive_notes, phi_id))
+    feedback_id = cursor.lastrowid
+    conn.commit()
+    conn.close()
+
+    return {
+        "id": feedback_id,
+        "timestamp": ts,
+        "is_accurate": is_accurate,
+        "false_positive_notes": false_positive_notes,
+        "phi_id": phi_id,
+    }

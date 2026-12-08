@@ -39,3 +39,10 @@ class TelemetryRecord(BaseModel):
     evidence_image_url: str = Field(default="/static/evidence/latest_evidence.jpg")
     environmental_breeding_risk: float = Field(default=0.0, ge=0.0, le=1.0)
     risk_level: str = Field(default="Pending")
+
+
+class FeedbackCreate(BaseModel):
+    # Validate PHI field verification feedback submitted from the Detection Evidence modal
+    is_accurate: bool = Field(description="True if detections match reality, False if false positives exist")
+    false_positive_notes: str = Field(default="", max_length=500)
+    phi_id: str = Field(default="PHI-01", max_length=64)
