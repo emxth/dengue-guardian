@@ -6,6 +6,9 @@ requests>=2.31.0
 psutil>=5.9.0
 python-dotenv>=1.0.0
 
+# Cloud Database Sync
+pymongo[srv]>=4.6.0
+
 # Edge Machine Learning & Data Processing
 numpy>=1.24.0
 scikit-learn>=1.3.0

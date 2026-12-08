@@ -3,7 +3,7 @@ import time
 from typing import Any, Dict
 import psutil
 from config import MOCK_HARDWARE
-from core.db_manager import fetch_latest_telemetry, get_connection
+from core.db_manager import fetch_latest_telemetry, get_connection, get_unsynced_queue_count
 
 # Store live sensor states and latest per-stage pipeline timings across threads
 _state_lock = threading.Lock()
@@ -71,7 +71,7 @@ def measure_db_heartbeat_ms() -> float:
 
 
 def collect_system_health() -> Dict[str, Any]:
-    # Gather Raspberry Pi hardware metrics, sensor states, and pipeline stage latencies
+    # Gather Raspberry Pi hardware metrics, sensor states, queue count, and stage latencies
     with _state_lock:
         snapshot = dict(_runtime_metrics)
 
@@ -94,6 +94,7 @@ def collect_system_health() -> Dict[str, Any]:
     cpu_percent = round(float(psutil.cpu_percent(interval=None)), 1)
     uptime_sec = round(time.time() - psutil.boot_time(), 1)
     heartbeat_ms = measure_db_heartbeat_ms()
+    queue_count = get_unsynced_queue_count()
 
     return {
         "component": "Component 1: Edge AI Mosquito Breeding Risk Assessment System",
@@ -108,7 +109,7 @@ def collect_system_health() -> Dict[str, Any]:
         "dht22_status": snapshot["dht22_status"],
         "gps_status": snapshot["gps_status"],
         "camera_status": snapshot["camera_status"],
-        "sqlite_wal_queue_count": 0,
+        "sqlite_wal_queue_count": queue_count,
         "latest_latencies": {
             "sensor_read_ms": snapshot["sensor_read_ms"],
             "weather_ai_ms": snapshot["weather_ai_ms"],

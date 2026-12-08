@@ -1,4 +1,5 @@
 import argparse
+from datetime import datetime
 import threading
 import time
 import psutil
@@ -10,6 +11,7 @@ from config import CAMERA_CAPTURE_INTERVAL, MOCK_HARDWARE
 from core.api_client import app, export_shared_contract
 from core.db_manager import initialize_schema, insert_alert, insert_telemetry
 from core.diagnostics import update_runtime_diagnostics
+from core.mongo_sync import MongoEdgePublisher
 from core.schemas import TelemetryRecord, default_class_counts
 from core.weather_api import fetch_rainfall
 from hal.camera_driver import capture_frame
@@ -29,10 +31,12 @@ def run_edge_orchestrator(max_cycles: int = 0, interval_sec: float = 10.0):
     print(f"  Mode: {'MOCK HARDWARE (Workstation)' if MOCK_HARDWARE else 'PHYSICAL RASPBERRY PI 4'}")
     print("======================================================================\n")
 
-    # Prime psutil CPU percentage baseline and initialize SQLite WAL schema
+    # Prime psutil CPU baseline, initialize SQLite WAL schema, and start MongoDB sync worker
     psutil.cpu_percent(interval=None)
     initialize_schema()
     export_shared_contract()
+    mongo_publisher = MongoEdgePublisher()
+    mongo_publisher.start_background_worker(interval_sec=15.0)
 
     # Load and warm up all three Edge AI modules with 0.50 confidence threshold
     yolo_engine = YOLOVisionEngine(conf_threshold=0.50)
@@ -126,7 +130,7 @@ def run_edge_orchestrator(max_cycles: int = 0, interval_sec: float = 10.0):
                 total_cycle_ms=total_cycle_ms,
             )
 
-            # Step E: Validate payload with Pydantic and persist to SQLite WAL database
+            # Step E: Validate payload with Pydantic, persist to SQLite WAL, and push to MongoDB
             record = TelemetryRecord(
                 latitude=lat,
                 longitude=lon,
@@ -147,9 +151,14 @@ def run_edge_orchestrator(max_cycles: int = 0, interval_sec: float = 10.0):
                 fusion_ms=fusion_ms,
                 total_cycle_ms=total_cycle_ms,
             )
-            insert_telemetry(record)
+            telemetry_id = insert_telemetry(record)
 
-            # Generate an alert automatically on Medium/High risk during fresh scans or tier escalations
+            telemetry_payload = record.model_dump()
+            telemetry_payload["timestamp"] = record.timestamp.isoformat()
+            telemetry_payload["node_id"] = "RPi-4-Node-01"
+            cloud_synced = mongo_publisher.push_telemetry(telemetry_payload, telemetry_id)
+
+            # Generate an alert automatically on Medium/High risk and push to MongoDB risk_alerts
             if risk_level.lower() in ("medium", "high") and (
                 vision_status == "Fresh Inference" or risk_level != last_alert_tier
             ):
@@ -167,10 +176,22 @@ def run_edge_orchestrator(max_cycles: int = 0, interval_sec: float = 10.0):
                     object_count=total_objs,
                     summary=summary,
                 )
+                alert_payload = {
+                    "timestamp": datetime.utcnow().isoformat(),
+                    "zone_name": "Kaduwela MOH Zone",
+                    "latitude": lat,
+                    "longitude": lon,
+                    "risk_level": risk_level,
+                    "risk_score": round(fused_risk * 100, 1),
+                    "object_count": total_objs,
+                    "summary": summary,
+                }
+                mongo_publisher.push_alert(alert_payload, alert_id)
                 print(f"  [Alert] Generated #{alert_id} ({risk_level} Breeding Risk)")
             last_alert_tier = risk_level
 
-            # Print concise field telemetry and latency profile log
+            # Print concise field telemetry and cloud sync status log
+            sync_label = "MongoDB Synced" if cloud_synced else "Queued in SQLite WAL"
             print(f"  Location   : ({lat}, {lon}) [{gps_status}]")
             print(f"  Environment: Temp={temp}°C | Humidity={hum}% | Rainfall={rainfall}mm (Sensors: {sensor_read_ms} ms)")
             print(f"  Weather AI : Suitability={weather_score:.4f} ({weather_ms} ms)")
@@ -178,7 +199,7 @@ def run_edge_orchestrator(max_cycles: int = 0, interval_sec: float = 10.0):
                 f"  YOLO Vision: {cached_vision_meta['per_class_counts']} | "
                 f"AvgConf={cached_vision_meta['avg_confidence']}% ({cached_yolo_ms} ms) [{vision_status}]"
             )
-            print(f"  Final Risk : Score={fused_risk:.4f} | Tier=[{risk_level}] (Total Cycle: {total_cycle_ms} ms)\n")
+            print(f"  Final Risk : Score={fused_risk:.4f} | Tier=[{risk_level}] | Cloud=[{sync_label}] (Total: {total_cycle_ms} ms)\n")
 
             if max_cycles > 0 and cycle >= max_cycles:
                 print(f"[Orchestrator] Completed {max_cycles} target cycles. Exiting cleanly.")

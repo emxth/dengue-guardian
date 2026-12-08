@@ -1,8 +1,3 @@
-"""
-Central configuration module for Component 1: Edge AI System.
-Controls environment switching, sensor polling parameters, and storage paths.
-"""
-
 import os
 from pathlib import Path
 from dotenv import load_dotenv
@@ -40,3 +35,7 @@ DEFAULT_LONGITUDE = 79.9612
 # Configure OpenWeatherMap API credentials and endpoint
 WEATHER_API_KEY = os.getenv("OPENWEATHER_API_KEY", "")
 WEATHER_API_URL = "https://api.openweathermap.org/data/2.5/weather"
+
+# Configure MongoDB Atlas connection URI and target database name
+MONGODB_URI = os.getenv("MONGODB_URI", "")
+MONGODB_DB_NAME = os.getenv("MONGODB_DB_NAME", "dengue_guardian_db")

@@ -39,7 +39,8 @@ def initialize_schema():
             weather_ai_ms REAL NOT NULL DEFAULT 0.0,
             vision_onnx_ms REAL NOT NULL DEFAULT 0.0,
             fusion_ms REAL NOT NULL DEFAULT 0.0,
-            total_cycle_ms REAL NOT NULL DEFAULT 0.0
+            total_cycle_ms REAL NOT NULL DEFAULT 0.0,
+            synced_to_mongo INTEGER NOT NULL DEFAULT 0
         )
     """)
 
@@ -54,7 +55,8 @@ def initialize_schema():
             risk_level TEXT NOT NULL,
             risk_score REAL NOT NULL,
             object_count INTEGER NOT NULL DEFAULT 0,
-            summary TEXT NOT NULL
+            summary TEXT NOT NULL,
+            synced_to_mongo INTEGER NOT NULL DEFAULT 0
         )
     """)
 
@@ -80,6 +82,8 @@ def initialize_schema():
         "ALTER TABLE telemetry_logs ADD COLUMN vision_onnx_ms REAL NOT NULL DEFAULT 0.0",
         "ALTER TABLE telemetry_logs ADD COLUMN fusion_ms REAL NOT NULL DEFAULT 0.0",
         "ALTER TABLE telemetry_logs ADD COLUMN total_cycle_ms REAL NOT NULL DEFAULT 0.0",
+        "ALTER TABLE telemetry_logs ADD COLUMN synced_to_mongo INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE alerts ADD COLUMN synced_to_mongo INTEGER NOT NULL DEFAULT 0",
     ]
     for stmt in migrations:
         try:
@@ -87,12 +91,16 @@ def initialize_schema():
         except sqlite3.OperationalError:
             pass
 
+    # Mark pre-existing historical rows as synced so initial startup only queues new records
+    cursor.execute("UPDATE telemetry_logs SET synced_to_mongo = 1 WHERE id < (SELECT COALESCE(MAX(id), 0) FROM telemetry_logs)")
+    cursor.execute("UPDATE alerts SET synced_to_mongo = 1 WHERE id < (SELECT COALESCE(MAX(id), 0) FROM alerts)")
+
     conn.commit()
     conn.close()
 
 
-def insert_telemetry(record: TelemetryRecord):
-    # Persist a validated Pydantic telemetry record with stage latencies into SQLite WAL storage
+def insert_telemetry(record: TelemetryRecord) -> int:
+    # Persist a validated Pydantic telemetry record into SQLite WAL storage and return its row ID
     conn = get_connection()
     cursor = conn.cursor()
 
@@ -105,8 +113,9 @@ def insert_telemetry(record: TelemetryRecord):
             rainfall_mm, weather_risk_score, object_counts, total_objects,
             per_class_counts, avg_confidence, evidence_image_url,
             environmental_breeding_risk, risk_level,
-            sensor_read_ms, weather_ai_ms, vision_onnx_ms, fusion_ms, total_cycle_ms
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            sensor_read_ms, weather_ai_ms, vision_onnx_ms, fusion_ms, total_cycle_ms,
+            synced_to_mongo
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
     """, (
         record.timestamp.isoformat(),
         record.latitude,
@@ -129,12 +138,14 @@ def insert_telemetry(record: TelemetryRecord):
         record.total_cycle_ms,
     ))
 
+    row_id = cursor.lastrowid
     conn.commit()
     conn.close()
+    return row_id
 
 
 def _row_to_dict(row: sqlite3.Row) -> Dict[str, Any]:
-    # Convert a raw SQLite telemetry row into a clean dictionary for FastAPI JSON responses
+    # Convert a raw SQLite telemetry row into a clean dictionary for API responses and cloud sync
     objects_dict = json.loads(row["object_counts"])
     raw_per_class = json.loads(row["per_class_counts"] or "{}")
     normalized_counts = default_class_counts()
@@ -145,6 +156,7 @@ def _row_to_dict(row: sqlite3.Row) -> Dict[str, Any]:
 
     return {
         "id": row["id"],
+        "node_id": "RPi-4-Node-01",
         "timestamp": row["timestamp"],
         "latitude": row["latitude"],
         "longitude": row["longitude"],
@@ -207,8 +219,8 @@ def insert_alert(
     cursor.execute("""
         INSERT INTO alerts (
             timestamp, zone_name, latitude, longitude,
-            risk_level, risk_score, object_count, summary
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            risk_level, risk_score, object_count, summary, synced_to_mongo
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)
     """, (ts, zone_name, latitude, longitude, risk_level, risk_score, object_count, summary))
     alert_id = cursor.lastrowid
     conn.commit()
@@ -256,3 +268,55 @@ def insert_detection_feedback(is_accurate: bool, false_positive_notes: str, phi_
         "false_positive_notes": false_positive_notes,
         "phi_id": phi_id,
     }
+
+
+def fetch_unsynced_telemetry(limit: int = 50) -> List[Dict[str, Any]]:
+    # Retrieve telemetry rows waiting in the local SQLite WAL queue for MongoDB upload
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM telemetry_logs WHERE synced_to_mongo = 0 ORDER BY id ASC LIMIT ?", (limit,))
+    rows = cursor.fetchall()
+    conn.close()
+    return [_row_to_dict(r) for r in rows]
+
+
+def mark_telemetry_synced(record_ids: List[int]):
+    # Mark uploaded telemetry rows as synced so they are not re-sent
+    if not record_ids:
+        return
+    conn = get_connection()
+    placeholders = ",".join("?" for _ in record_ids)
+    conn.execute(f"UPDATE telemetry_logs SET synced_to_mongo = 1 WHERE id IN ({placeholders})", record_ids)
+    conn.commit()
+    conn.close()
+
+
+def fetch_unsynced_alerts(limit: int = 50) -> List[Dict[str, Any]]:
+    # Retrieve alert rows waiting in the local SQLite WAL queue for MongoDB upload
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM alerts WHERE synced_to_mongo = 0 ORDER BY id ASC LIMIT ?", (limit,))
+    rows = cursor.fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def mark_alerts_synced(alert_ids: List[int]):
+    # Mark uploaded alert rows as synced so they are not re-sent
+    if not alert_ids:
+        return
+    conn = get_connection()
+    placeholders = ",".join("?" for _ in alert_ids)
+    conn.execute(f"UPDATE alerts SET synced_to_mongo = 1 WHERE id IN ({placeholders})", alert_ids)
+    conn.commit()
+    conn.close()
+
+
+def get_unsynced_queue_count() -> int:
+    # Return the exact count of queued telemetry and alert records awaiting MongoDB sync
+    conn = get_connection()
+    cursor = conn.cursor()
+    t_count = cursor.execute("SELECT COUNT(*) FROM telemetry_logs WHERE synced_to_mongo = 0").fetchone()[0]
+    a_count = cursor.execute("SELECT COUNT(*) FROM alerts WHERE synced_to_mongo = 0").fetchone()[0]
+    conn.close()
+    return int(t_count + a_count)
