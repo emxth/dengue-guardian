@@ -122,6 +122,36 @@
       "default": "Pending",
       "title": "Risk Level",
       "type": "string"
+    },
+    "sensor_read_ms": {
+      "default": 0.0,
+      "minimum": 0.0,
+      "title": "Sensor Read Ms",
+      "type": "number"
+    },
+    "weather_ai_ms": {
+      "default": 0.0,
+      "minimum": 0.0,
+      "title": "Weather Ai Ms",
+      "type": "number"
+    },
+    "vision_onnx_ms": {
+      "default": 0.0,
+      "minimum": 0.0,
+      "title": "Vision Onnx Ms",
+      "type": "number"
+    },
+    "fusion_ms": {
+      "default": 0.0,
+      "minimum": 0.0,
+      "title": "Fusion Ms",
+      "type": "number"
+    },
+    "total_cycle_ms": {
+      "default": 0.0,
+      "minimum": 0.0,
+      "title": "Total Cycle Ms",
+      "type": "number"
     }
   },
   "required": [
