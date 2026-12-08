@@ -34,7 +34,12 @@ def initialize_schema():
             avg_confidence REAL NOT NULL DEFAULT 0.0,
             evidence_image_url TEXT NOT NULL DEFAULT '/static/evidence/latest_evidence.jpg',
             environmental_breeding_risk REAL NOT NULL,
-            risk_level TEXT NOT NULL
+            risk_level TEXT NOT NULL,
+            sensor_read_ms REAL NOT NULL DEFAULT 0.0,
+            weather_ai_ms REAL NOT NULL DEFAULT 0.0,
+            vision_onnx_ms REAL NOT NULL DEFAULT 0.0,
+            fusion_ms REAL NOT NULL DEFAULT 0.0,
+            total_cycle_ms REAL NOT NULL DEFAULT 0.0
         )
     """)
 
@@ -70,6 +75,11 @@ def initialize_schema():
         "ALTER TABLE telemetry_logs ADD COLUMN per_class_counts TEXT NOT NULL DEFAULT '{}'",
         "ALTER TABLE telemetry_logs ADD COLUMN avg_confidence REAL NOT NULL DEFAULT 0.0",
         "ALTER TABLE telemetry_logs ADD COLUMN evidence_image_url TEXT NOT NULL DEFAULT '/static/evidence/latest_evidence.jpg'",
+        "ALTER TABLE telemetry_logs ADD COLUMN sensor_read_ms REAL NOT NULL DEFAULT 0.0",
+        "ALTER TABLE telemetry_logs ADD COLUMN weather_ai_ms REAL NOT NULL DEFAULT 0.0",
+        "ALTER TABLE telemetry_logs ADD COLUMN vision_onnx_ms REAL NOT NULL DEFAULT 0.0",
+        "ALTER TABLE telemetry_logs ADD COLUMN fusion_ms REAL NOT NULL DEFAULT 0.0",
+        "ALTER TABLE telemetry_logs ADD COLUMN total_cycle_ms REAL NOT NULL DEFAULT 0.0",
     ]
     for stmt in migrations:
         try:
@@ -82,7 +92,7 @@ def initialize_schema():
 
 
 def insert_telemetry(record: TelemetryRecord):
-    # Persist a validated Pydantic telemetry record into SQLite WAL storage
+    # Persist a validated Pydantic telemetry record with stage latencies into SQLite WAL storage
     conn = get_connection()
     cursor = conn.cursor()
 
@@ -94,8 +104,9 @@ def insert_telemetry(record: TelemetryRecord):
             timestamp, latitude, longitude, temperature, humidity,
             rainfall_mm, weather_risk_score, object_counts, total_objects,
             per_class_counts, avg_confidence, evidence_image_url,
-            environmental_breeding_risk, risk_level
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            environmental_breeding_risk, risk_level,
+            sensor_read_ms, weather_ai_ms, vision_onnx_ms, fusion_ms, total_cycle_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, (
         record.timestamp.isoformat(),
         record.latitude,
@@ -111,6 +122,11 @@ def insert_telemetry(record: TelemetryRecord):
         record.evidence_image_url,
         record.environmental_breeding_risk,
         record.risk_level,
+        record.sensor_read_ms,
+        record.weather_ai_ms,
+        record.vision_onnx_ms,
+        record.fusion_ms,
+        record.total_cycle_ms,
     ))
 
     conn.commit()
@@ -143,6 +159,11 @@ def _row_to_dict(row: sqlite3.Row) -> Dict[str, Any]:
         "evidence_image_url": row["evidence_image_url"] or "/static/evidence/latest_evidence.jpg",
         "environmental_breeding_risk": row["environmental_breeding_risk"],
         "risk_level": row["risk_level"],
+        "sensor_read_ms": float(row["sensor_read_ms"] or 0.0),
+        "weather_ai_ms": float(row["weather_ai_ms"] or 0.0),
+        "vision_onnx_ms": float(row["vision_onnx_ms"] or 0.0),
+        "fusion_ms": float(row["fusion_ms"] or 0.0),
+        "total_cycle_ms": float(row["total_cycle_ms"] or 0.0),
     }
 
 

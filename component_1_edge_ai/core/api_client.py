@@ -3,23 +3,24 @@ from typing import Optional
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from config import BASE_DIR, EVIDENCE_DIR, MOCK_HARDWARE
+from config import BASE_DIR, EVIDENCE_DIR
 from core.db_manager import (
     fetch_alerts,
     fetch_latest_telemetry,
     fetch_telemetry_history,
     insert_detection_feedback,
 )
+from core.diagnostics import collect_system_health
 from core.schemas import FeedbackCreate, TelemetryRecord
 
 # Initialize FastAPI application for Component 1 Edge Telemetry
 app = FastAPI(
     title="Dengue Guardian - Component 1 Edge AI API",
     description=(
-        "Exposes localized mosquito breeding risk assessments, microclimatic "
-        "suitability, annotated detection evidence, alerts, and YOLO container counts."
+        "Exposes localized mosquito breeding risk assessments, hardware health, "
+        "annotated detection evidence, alerts, and YOLO container counts."
     ),
-    version="1.2.0",
+    version="1.3.0",
 )
 
 # Enable CORS so the React Native mobile app and Vite web dashboard can access all routes
@@ -51,17 +52,13 @@ def export_shared_contract():
 
 @app.get("/api/v1/health")
 def health_check():
-    # Return operational status of the Component 1 Edge AI node
-    return {
-        "component": "Component 1: Edge AI Mosquito Breeding Risk Assessment System",
-        "status": "online",
-        "hardware_mode": "MOCK_SIMULATION" if MOCK_HARDWARE else "PHYSICAL_RASPBERRY_PI",
-    }
+    # Return live Raspberry Pi hardware diagnostics, sensor states, and stage latencies
+    return collect_system_health()
 
 
 @app.get("/api/v1/telemetry/latest")
 def get_latest_risk_assessment():
-    # Return the latest localized risk record with per_class_counts and evidence_image_url
+    # Return the latest localized risk record with per_class_counts, evidence URL, and stage latencies
     record = fetch_latest_telemetry()
     if record is None:
         raise HTTPException(status_code=404, detail="No telemetry records found in edge database.")

@@ -24,7 +24,7 @@ class DetectedObjects(BaseModel):
 
 
 class TelemetryRecord(BaseModel):
-    # Master Component 1 telemetry contract combining sensors, AI outputs, and evidence metadata
+    # Master Component 1 telemetry contract combining sensors, AI outputs, evidence, and stage timings
     timestamp: datetime = Field(default_factory=datetime.utcnow)
     latitude: float = Field(ge=-90.0, le=90.0)
     longitude: float = Field(ge=-180.0, le=180.0)
@@ -39,6 +39,11 @@ class TelemetryRecord(BaseModel):
     evidence_image_url: str = Field(default="/static/evidence/latest_evidence.jpg")
     environmental_breeding_risk: float = Field(default=0.0, ge=0.0, le=1.0)
     risk_level: str = Field(default="Pending")
+    sensor_read_ms: float = Field(default=0.0, ge=0.0)
+    weather_ai_ms: float = Field(default=0.0, ge=0.0)
+    vision_onnx_ms: float = Field(default=0.0, ge=0.0)
+    fusion_ms: float = Field(default=0.0, ge=0.0)
+    total_cycle_ms: float = Field(default=0.0, ge=0.0)
 
 
 class FeedbackCreate(BaseModel):
