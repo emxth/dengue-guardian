@@ -11,9 +11,11 @@ import { Ionicons } from "@expo/vector-icons";
 import { DengueGuardianColors } from "../../../shared/theme/colors";
 import {
   fetchLatestRiskAssessment,
+  hydrateApiBaseUrl,
   loadCachedTelemetry,
 } from "../../../shared/api/edgeApiClient";
 import EdgeNodeMapCard from "../components/EdgeNodeMapCard";
+import PhiProfileModal from "../components/PhiProfileModal";
 
 // Define the 5 trained YOLOv8s ONNX classes in exact backend display order
 const ALIGNED_ONNX_CLASSES = [
@@ -30,6 +32,7 @@ export default function PHIDashboardScreen({ navigation }) {
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [profileVisible, setProfileVisible] = useState(false);
 
   // Format ISO timestamp into a readable local clock string for offline status banners
   const formatSyncTime = (isoString) => {
@@ -41,6 +44,7 @@ export default function PHIDashboardScreen({ navigation }) {
 
   // Poll the live Raspberry Pi first and fall back to AsyncStorage cache if offline
   const loadData = useCallback(async () => {
+    await hydrateApiBaseUrl();
     const liveData = await fetchLatestRiskAssessment();
     if (liveData) {
       setTelemetry(liveData);
@@ -59,7 +63,8 @@ export default function PHIDashboardScreen({ navigation }) {
   }, []);
 
   useEffect(() => {
-    // Hydrate immediately from local cache on launch, then poll the Pi every 5 seconds
+    // Hydrate saved endpoint and local cache on launch, then poll the Pi every 5 seconds
+    hydrateApiBaseUrl();
     loadCachedTelemetry().then((cached) => {
       if (cached?.data) {
         setTelemetry(cached.data);
@@ -160,9 +165,12 @@ export default function PHIDashboardScreen({ navigation }) {
           >
             <Ionicons name="notifications-outline" size={20} color={DengueGuardianColors.primary} />
           </TouchableOpacity>
-          <View className="w-10 h-10 rounded-full bg-slate-200 border border-slate-300 items-center justify-center overflow-hidden">
-            <Ionicons name="person" size={20} color={DengueGuardianColors.textMuted} />
-          </View>
+          <TouchableOpacity
+            onPress={() => setProfileVisible(true)}
+            className="w-10 h-10 rounded-full bg-mintSurface border border-primary/30 items-center justify-center overflow-hidden"
+          >
+            <Ionicons name="person" size={20} color={DengueGuardianColors.primary} />
+          </TouchableOpacity>
         </View>
       </View>
 
@@ -252,7 +260,7 @@ export default function PHIDashboardScreen({ navigation }) {
         </View>
       </View>
 
-      {/* Embedded Component 1 Geospatial Map Card (Isolated from Teammate's Risk Map Tab) */}
+      {/* Embedded Component 1 Geospatial Map Card */}
       <EdgeNodeMapCard
         telemetry={telemetry}
         isOnline={isOnline}
@@ -330,6 +338,14 @@ export default function PHIDashboardScreen({ navigation }) {
           {hasData ? "Inspect Detection Evidence" : "Awaiting First Edge Connection"}
         </Text>
       </TouchableOpacity>
+
+      {/* PHI Officer & Dynamic Raspberry Pi Endpoint Configuration Modal */}
+      <PhiProfileModal
+        visible={profileVisible}
+        onClose={() => setProfileVisible(false)}
+        isOnline={isOnline}
+        onEndpointUpdated={loadData}
+      />
     </ScrollView>
   );
 }
