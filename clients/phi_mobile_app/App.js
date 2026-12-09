@@ -15,10 +15,11 @@ export default function App() {
 
   return (
     <SafeAreaProvider>
-      <StatusBar
+      {/* <StatusBar
         style="light"
         backgroundColor={isLaunching ? "#0F172A" : "#3674B5"}
-      />
+      /> */}
+      <StatusBar style="light" />
       {isLaunching || !fontsLoaded ? (
         <LaunchScreen onComplete={() => setIsLaunching(false)} />
       ) : (
