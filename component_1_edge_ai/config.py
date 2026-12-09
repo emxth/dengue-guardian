@@ -1,41 +1,41 @@
-"""
-Central configuration module for Component 1: Edge AI System.
-Controls environment switching, sensor polling parameters, and storage paths.
-"""
-
 import os
 from pathlib import Path
 from dotenv import load_dotenv
 
-# Load variables from the .env file
+# Load environment variables from the local .env file
 load_dotenv()
 
-# Base Directory Paths
+# Define core project directory paths
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
 MODELS_DIR = BASE_DIR / "models"
+STATIC_DIR = BASE_DIR / "static"
+EVIDENCE_DIR = STATIC_DIR / "evidence"
 
-# Ensure runtime directories exist
+# Create runtime data, models, and evidence folders if missing
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 MODELS_DIR.mkdir(parents=True, exist_ok=True)
+EVIDENCE_DIR.mkdir(parents=True, exist_ok=True)
 
-# Hardware Abstraction Mode
-# Set to False when deploying to the physical Raspberry Pi 4
-# MOCK_HARDWARE = os.getenv("MOCK_HARDWARE", "True").lower() in ("true", "1")
-MOCK_HARDWARE = False  # Disables simulated coordinates and activates physical serial reading
+# Toggle between simulated workstation mode and physical Raspberry Pi hardware
+MOCK_HARDWARE = False
 
-# Database Configuration
+# Set local SQLite database path
 DATABASE_PATH = DATA_DIR / "dengue_edge.db"
 
-# Sensor Polling Intervals (in seconds)
+# Define sensor polling and vision inference intervals in seconds
 DHT_READ_INTERVAL = 30.0
 GPS_READ_INTERVAL = 5.0
 CAMERA_CAPTURE_INTERVAL = 600.0  # 10 minutes
 
-# Geographic Baseline (Kaduwela MOH Administrative Area Bounds)
+# Set Kaduwela MOH baseline coordinates as fallback GPS values
 DEFAULT_LATITUDE = 6.9271
 DEFAULT_LONGITUDE = 79.9612
 
-# External Weather API Configuration
+# Configure OpenWeatherMap API credentials and endpoint
 WEATHER_API_KEY = os.getenv("OPENWEATHER_API_KEY", "")
 WEATHER_API_URL = "https://api.openweathermap.org/data/2.5/weather"
+
+# Configure MongoDB Atlas connection URI and target database name
+MONGODB_URI = os.getenv("MONGODB_URI", "")
+MONGODB_DB_NAME = os.getenv("MONGODB_DB_NAME", "dengue_guardian_db")
