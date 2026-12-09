@@ -152,7 +152,7 @@ export default function PHIDashboardScreen({ navigation }) {
       <View className="flex-row items-center justify-between mb-4">
         <View>
           <Text className="text-2xl font-black text-darkBase tracking-tight">
-            Good Morning, PHI
+            Hello, PHI
           </Text>
           <Text className="text-xs text-textMuted mt-0.5">
             Environmental Surveillance Overview
