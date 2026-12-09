@@ -1,0 +1,16 @@
+fastapi
+uvicorn
+pydantic
+python-dotenv
+pandas
+numpy
+scikit-learn
+matplotlib
+torch --index-url https://download.pytorch.org/whl/cpu
+torch-geometric
+shap
+captum
+celery
+redis
+pymongo
+openpyxl

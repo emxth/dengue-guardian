@@ -26,7 +26,7 @@ DATABASE_PATH = DATA_DIR / "dengue_edge.db"
 # Define sensor polling and vision inference intervals in seconds
 DHT_READ_INTERVAL = 30.0
 GPS_READ_INTERVAL = 5.0
-CAMERA_CAPTURE_INTERVAL = 60.0
+CAMERA_CAPTURE_INTERVAL = 600.0  # 10 minutes
 
 # Set Kaduwela MOH baseline coordinates as fallback GPS values
 DEFAULT_LATITUDE = 6.9271
