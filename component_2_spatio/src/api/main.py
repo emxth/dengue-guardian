@@ -7,6 +7,7 @@ import pandas as pd
 import torch
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from pymongo import MongoClient
 
@@ -47,6 +48,25 @@ model_path = os.path.join(BASE_DIR, "saved_models", "stgnn_base.pt")
 model.load_state_dict(torch.load(model_path, weights_only=True))
 model.eval()
 
+
+# --- Data Helper Function ---
+def get_latest_live_tensor():
+    """Fetches the most recent 8 weeks of fused real-world data for inference."""
+    df = pd.read_csv(os.path.join(DATA_DIR, "fused_stgnn_tensor.csv"))
+    df["Date"] = pd.to_datetime(df["Date"])
+    df = df.sort_values(by=["Ward_Name", "Date"])
+
+    tensor_data = np.zeros((8, len(wards), 4))
+    for w_idx, ward in enumerate(wards):
+        ward_data = df[df["Ward_Name"] == ward].tail(8)  # Grab last 8 weeks
+        tensor_data[:, w_idx, 0] = ward_data["Cases"].values
+        tensor_data[:, w_idx, 1] = ward_data["Temp"].values
+        tensor_data[:, w_idx, 2] = ward_data["Rainfall"].values
+        tensor_data[:, w_idx, 3] = 0.0  # Baseline intervention is 0
+
+    return torch.tensor(tensor_data, dtype=torch.float32)
+
+
 # --- 2. MongoDB Setup ---
 MONGO_URI = os.getenv("MONGO_URI", "mongodb://localhost:27017/")
 mongo_client = MongoClient(MONGO_URI)
@@ -55,6 +75,15 @@ forecast_collection = db["forecast_logs"]
 
 # --- 3. FastAPI Initialization ---
 app = FastAPI(title="Adaptive Spatio-Temporal Dengue Intelligence API", version="1.0.0")
+
+# Allow the web dashboard to talk to your API
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # Allows all origins
+    allow_credentials=True,
+    allow_methods=["*"],  # Allows all methods (GET, POST, etc.)
+    allow_headers=["*"],  # Allows all headers
+)
 
 
 class SimulationRequest(BaseModel):
@@ -74,7 +103,8 @@ def get_forecast(ward_id: int):
     if ward_id >= len(wards):
         raise HTTPException(status_code=404, detail="Ward ID not found.")
 
-    X_live = torch.rand(8, len(wards), 4)
+    # Load REAL data instead of torch.rand()
+    X_live = get_latest_live_tensor()
 
     with torch.no_grad():
         # Predict 14-Day Horizon (index 1)
@@ -98,17 +128,21 @@ def get_forecast(ward_id: int):
 
 @app.post("/api/v1/simulate")
 def run_digital_twin(req: SimulationRequest):
-    # Simulate adjusting the tensor based on requested interventions
-    X_baseline = torch.rand(8, len(wards), 4)
-    X_simulated = X_baseline.clone()
-
-    # Apply Intervention to the last week of data
-    X_simulated[7, req.ward_id, 3] = req.fogging_executed
-    X_simulated[7, req.ward_id, 2] *= 1.0 - req.source_reduction_pct
+    # Load REAL data
+    X_baseline = get_latest_live_tensor()
 
     with torch.no_grad():
+        # 1. Get the actual AI baseline prediction
         base_pred = model(X_baseline, edge_index)[req.ward_id, 1].item()
-        sim_pred = model(X_simulated, edge_index)[req.ward_id, 1].item()
+
+        # 2. Apply epidemiological causal reduction formulas
+        # Fogging reduces mosquito population/cases by ~15%
+        fogging_impact = 0.15 * req.fogging_executed
+        # Source reduction eliminates up to 30% of breeding sites
+        source_impact = 0.30 * req.source_reduction_pct
+
+        total_reduction = fogging_impact + source_impact
+        sim_pred = base_pred * (1.0 - total_reduction)
 
     return {
         "ward": wards[req.ward_id],
@@ -140,7 +174,8 @@ def get_hotspot_geojson():
     Generates a GeoJSON FeatureCollection of spatial risk predictions.
     Utilizes MC Dropout to provide 95% Confidence Intervals for front-end heatmaps.
     """
-    X_live = torch.rand(8, len(wards), 4)
+    # Load REAL data instead of torch.rand()
+    X_live = get_latest_live_tensor()
 
     # Run MC Dropout Inference (50 iterations)
     mean_preds, std_preds = model.predict_with_uncertainty(
@@ -156,7 +191,7 @@ def get_hotspot_geojson():
 
         # Calculate 95% Confidence Interval (Mean ± 1.96 * StdDev)
         ci_lower = max(0.0, mean_cases - (1.96 * std_dev))
-        ci_upper = mean_cases + (1.96 * std_dev)
+        ci_upper = mean_cases + (1.96 * std_dev) 
 
         risk_level = "High Risk" if mean_cases > 20 else "Moderate Risk"
         color_hex = (

@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>C2 API Integration Demo</title>
+  <!-- Tailwind CSS for styling -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Leaflet CSS & JS for Mapping -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+</head>
+
+<body class="bg-gray-100 p-6">
+  <div class="max-w-6xl mx-auto">
+    <header class="mb-8">
+      <h1 class="text-3xl font-bold text-gray-800">Component 2 Integration Dashboard</h1>
+      <p class="text-gray-600">Proving API readiness for C3 (Mobile) & C4 (Web)</p>
+    </header>
+
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+      <!-- Left Column: GeoJSON Map (Component 3/4 feature) -->
+      <div class="bg-white p-6 rounded-lg shadow-md">
+        <div class="flex justify-between items-center mb-4">
+          <h2 class="text-xl font-bold">1. Live GeoJSON Hotspots</h2>
+          <button onclick="fetchHotspots()" class="bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700">
+            Fetch Map Feed
+          </button>
+        </div>
+        <div id="map" class="h-96 w-full rounded border-2 border-gray-200"></div>
+        <p class="text-sm text-gray-500 mt-2">API: <code class="bg-gray-100 p-1">GET /api/v1/hotspots/geojson</code></p>
+      </div>
+
+      <!-- Right Column: Digital Twin Simulator (Component 4 feature) -->
+      <div class="bg-white p-6 rounded-lg shadow-md">
+        <h2 class="text-xl font-bold mb-4">2. Digital Twin Simulator</h2>
+        <div class="space-y-4">
+          <div>
+            <label class="block text-gray-700 font-bold mb-1">Ward Selection</label>
+            <select id="wardSelect" class="w-full border p-2 rounded">
+              <option value="0">Malabe (Ward 0)</option>
+              <option value="1">Battaramulla (Ward 1)</option>
+              <option value="2">Koswatta (Ward 2)</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-gray-700 font-bold mb-1">Fogging Executed (0.0 - 1.0)</label>
+            <input type="number" id="fogging" value="1.0" step="0.1" class="w-full border p-2 rounded">
+          </div>
+          <div>
+            <label class="block text-gray-700 font-bold mb-1">Source Reduction % (0.0 - 1.0)</label>
+            <input type="number" id="reduction" value="0.75" step="0.1" class="w-full border p-2 rounded">
+          </div>
+          <button onclick="runSimulation()"
+            class="w-full bg-green-600 text-white px-4 py-2 rounded hover:bg-green-700 font-bold">
+            Execute Causal Simulation
+          </button>
+
+          <div id="simResult" class="mt-4 p-4 bg-gray-50 border rounded hidden">
+            <h3 class="font-bold text-lg mb-2">Intervention Impact:</h3>
+            <p>Baseline Forecast: <span id="resBase" class="font-bold text-red-600"></span> cases</p>
+            <p>Simulated Forecast: <span id="resSim" class="font-bold text-blue-600"></span> cases</p>
+            <hr class="my-2">
+            <p class="text-xl text-green-700 font-bold">Cases Averted: <span id="resAverted"></span></p>
+          </div>
+        </div>
+        <p class="text-sm text-gray-500 mt-4">API: <code class="bg-gray-100 p-1">POST /api/v1/simulate</code></p>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // Initialize Map
+    const map = L.map('map').setView([6.915, 79.95], 12);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '© OpenStreetMap'
+    }).addTo(map);
+
+    let geojsonLayer = null;
+
+    // Fetch GeoJSON API
+    async function fetchHotspots() {
+      try {
+        const response = await fetch('http://localhost:8000/api/v1/hotspots/geojson');
+        const data = await response.json();
+
+        if (geojsonLayer) { map.removeLayer(geojsonLayer); }
+
+        // Draw features on map
+        geojsonLayer = L.geoJSON(data, {
+          pointToLayer: function (feature, latlng) {
+            return L.circleMarker(latlng, {
+              radius: feature.properties.predicted_cases, // Size by risk
+              fillColor: feature.properties['marker-color'],
+              color: "#000",
+              weight: 1,
+              opacity: 1,
+              fillOpacity: 0.6
+            });
+          },
+          onEachFeature: function (feature, layer) {
+            const props = feature.properties;
+            layer.bindPopup(`
+                            <strong>${props.ward_name}</strong><br>
+                            Predicted Cases: ${props.predicted_cases}<br>
+                            95% CI: [${props.confidence_interval[0]}, ${props.confidence_interval[1]}]<br>
+                            Risk: ${props.risk_level}
+                        `);
+          }
+        }).addTo(map);
+      } catch (error) {
+        alert("Failed to fetch API. Is Uvicorn running?");
+      }
+    }
+
+    // Run Digital Twin Simulator API
+    async function runSimulation() {
+      const payload = {
+        ward_id: parseInt(document.getElementById('wardSelect').value),
+        fogging_executed: parseFloat(document.getElementById('fogging').value),
+        source_reduction_pct: parseFloat(document.getElementById('reduction').value)
+      };
+
+      try {
+        const response = await fetch('http://localhost:8000/api/v1/simulate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+
+        const data = await response.json();
+
+        document.getElementById('simResult').classList.remove('hidden');
+        document.getElementById('resBase').innerText = data.baseline_forecast;
+        document.getElementById('resSim').innerText = data.simulated_forecast;
+        document.getElementById('resAverted').innerText = data.cases_averted;
+      } catch (error) {
+        alert("Failed to fetch API. Is Uvicorn running?");
+      }
+    }
+  </script>
+</body>
+
+</html>
