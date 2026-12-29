@@ -1,3 +1,4 @@
+import json
 import os
 
 import numpy as np
@@ -21,25 +22,39 @@ for i in range(len(adj_df.values)):
             target_nodes.append(j)
 edge_index = torch.tensor([source_nodes, target_nodes], dtype=torch.long)
 
-# 2. Load Base Trained Model
+# 2. Load Base Trained Model & Scaler Stats
+MODELS_DIR = os.path.join(BASE_DIR, "saved_models")
+with open(os.path.join(MODELS_DIR, "scaler_stats.json"), "r", encoding="utf-8") as f:
+    scaler = json.load(f)
+feat_mean = np.array(scaler["feature_mean"], dtype=np.float32)
+feat_std = np.array(scaler["feature_std"], dtype=np.float32)
+target_mean = float(scaler["target_mean"])
+target_std = float(scaler["target_std"])
+
 model = AdaptiveSTGNN(num_node_features=4, hidden_size=64)
-model_path = os.path.join(BASE_DIR, "saved_models", "stgnn_base.pt")
+model_path = os.path.join(MODELS_DIR, "stgnn_base.pt")
 model.load_state_dict(torch.load(model_path, weights_only=True))
 model.eval()
 
 # 3. Format Temporal Windows for Anomaly Stream
+if "Rainfall_roll_4w" not in anomaly_df.columns:
+    anomaly_df = anomaly_df.sort_values(["Ward_ID", "Week"]).copy()
+    anomaly_df["Rainfall_roll_4w"] = anomaly_df.groupby("Ward_ID")[
+        "Rainfall"
+    ].transform(lambda s: s.rolling(4, min_periods=1).mean())
+
 SEQ_LEN = 8
 num_weeks = anomaly_df["Week"].nunique()
 num_wards = anomaly_df["Ward_ID"].nunique()
 
-features = np.zeros((num_weeks, num_wards, 4))
-targets = np.zeros((num_weeks, num_wards))
+features = np.zeros((num_weeks, num_wards, 4), dtype=np.float32)
+targets = np.zeros((num_weeks, num_wards), dtype=np.float32)
 
 weeks_list = sorted(anomaly_df["Week"].unique())
 for idx, w in enumerate(weeks_list):
     week_data = anomaly_df[anomaly_df["Week"] == w].sort_values("Ward_ID")
     features[idx] = week_data[
-        ["Rainfall", "Temp", "Mosquito_Density", "Fogging_Executed"]
+        ["Dengue_Cases", "Temp", "Rainfall_roll_4w", "Fogging_Executed"]
     ].values
     targets[idx] = week_data["Dengue_Cases"].values
 
@@ -52,8 +67,9 @@ for i in range(num_weeks - SEQ_LEN - 4):
     )
     Y_anomaly.append(y_step)
 
-X_tensor = torch.tensor(np.array(X_anomaly), dtype=torch.float32)
-Y_tensor = torch.tensor(np.array(Y_anomaly), dtype=torch.float32)
+X_scaled = (np.array(X_anomaly, dtype=np.float32) - feat_mean) / feat_std
+X_tensor = torch.tensor(X_scaled, dtype=torch.float32)
+Y_tensor = torch.tensor(np.array(Y_anomaly, dtype=np.float32), dtype=torch.float32)
 
 # 4. Stream Inference & Monitor Residual Error
 criterion = nn.MSELoss()
@@ -65,8 +81,9 @@ trigger_week = None
 
 with torch.no_grad():
     for step in range(len(X_tensor)):
-        pred = model(X_tensor[step], edge_index)
-        loss = criterion(pred, Y_tensor[step]).item()
+        pred_scaled = model(X_tensor[step], edge_index)
+        pred_cases = pred_scaled * target_std + target_mean
+        loss = criterion(pred_cases, Y_tensor[step]).item()
         current_week = weeks_list[step + SEQ_LEN]
 
         if loss > DRIFT_THRESHOLD_MSE:

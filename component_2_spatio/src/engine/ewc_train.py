@@ -1,3 +1,4 @@
+import json
 import os
 
 import numpy as np
@@ -23,16 +24,30 @@ for i in range(len(adj_df.values)):
 edge_index = torch.tensor([source_nodes, target_nodes], dtype=torch.long)
 
 
+MODELS_DIR = os.path.join(BASE_DIR, "saved_models")
+with open(os.path.join(MODELS_DIR, "scaler_stats.json"), "r", encoding="utf-8") as f:
+    scaler = json.load(f)
+feat_mean = np.array(scaler["feature_mean"], dtype=np.float32)
+feat_std = np.array(scaler["feature_std"], dtype=np.float32)
+target_mean = float(scaler["target_mean"])
+target_std = float(scaler["target_std"])
+
+
 def build_tensors(df):
+    if "Rainfall_roll_4w" not in df.columns:
+        df = df.sort_values(["Ward_ID", "Week"]).copy()
+        df["Rainfall_roll_4w"] = df.groupby("Ward_ID")["Rainfall"].transform(
+            lambda s: s.rolling(4, min_periods=1).mean()
+        )
     num_weeks = df["Week"].nunique()
     num_wards = df["Ward_ID"].nunique()
-    features = np.zeros((num_weeks, num_wards, 4))
-    targets = np.zeros((num_weeks, num_wards))
+    features = np.zeros((num_weeks, num_wards, 4), dtype=np.float32)
+    targets = np.zeros((num_weeks, num_wards), dtype=np.float32)
     weeks = sorted(df["Week"].unique())
     for idx, w in enumerate(weeks):
         w_data = df[df["Week"] == w].sort_values("Ward_ID")
         features[idx] = w_data[
-            ["Rainfall", "Temp", "Mosquito_Density", "Fogging_Executed"]
+            ["Dengue_Cases", "Temp", "Rainfall_roll_4w", "Fogging_Executed"]
         ].values
         targets[idx] = w_data["Dengue_Cases"].values
     X, Y = [], []
@@ -40,8 +55,10 @@ def build_tensors(df):
         X.append(features[i : i + 8])
         y_step = np.stack([targets[i + 8], targets[i + 9], targets[i + 11]], axis=1)
         Y.append(y_step)
-    return torch.tensor(np.array(X), dtype=torch.float32), torch.tensor(
-        np.array(Y), dtype=torch.float32
+    X_scaled = (np.array(X, dtype=np.float32) - feat_mean) / feat_std
+    Y_scaled = (np.array(Y, dtype=np.float32) - target_mean) / target_std
+    return torch.tensor(X_scaled, dtype=torch.float32), torch.tensor(
+        Y_scaled, dtype=torch.float32
     )
 
 
@@ -83,10 +100,10 @@ class EWC:
         return fisher
 
     def penalty(self, new_model):
-        loss = 0
+        loss = torch.tensor(0.0, device=self.edge_index.device)
         for n, p in new_model.named_parameters():
-            if n in self.fisher:
-                loss += (self.fisher[n] * (p - self.params[n]).pow(2)).sum()
+            if p.requires_grad and n in self.fisher:
+                loss = loss + (self.fisher[n] * (p - self.params[n]).pow(2)).sum()
         return loss
 
 
@@ -98,13 +115,33 @@ model.load_state_dict(torch.load(model_path, weights_only=True))
 print("\n[INFO] Computing Fisher Information Matrix on Historical Data...")
 ewc = EWC(model, (X_base, Y_base), edge_index)
 
-# 4. Retraining Loop with EWC Regularization
+# 4. Retraining Loop with Adaptive EWC Regularization
 optimizer = torch.optim.Adam(model.parameters(), lr=0.001)
 criterion = nn.MSELoss()
-EWC_LAMBDA = 500.0  # Importance factor for preserving old memories
+
+model.eval()
+with torch.no_grad():
+    init_base_mse = float(
+        np.mean(
+            [
+                criterion(model(X_base[i], edge_index), Y_base[i]).item()
+                for i in range(len(X_base))
+            ]
+        )
+    )
+    init_anom_mse = float(
+        np.mean(
+            [
+                criterion(model(X_anom[i], edge_index), Y_anom[i]).item()
+                for i in range(len(X_anom))
+            ]
+        )
+    )
+shift_ratio = init_anom_mse / max(init_base_mse, 1e-6)
+EWC_LAMBDA = float(np.clip(500.0 / max(shift_ratio, 1.0), 50.0, 500.0))
 
 print(
-    f"\n[INFO] Retraining STGNN on Anomaly Stream using Continual Learning (EWC lambda={EWC_LAMBDA})..."
+    f"\n[INFO] Retraining STGNN on Anomaly Stream using Continual Learning (shift_ratio={shift_ratio:.2f}, EWC lambda={EWC_LAMBDA:.1f})..."
 )
 model.train()
 for epoch in range(60):
