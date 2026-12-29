@@ -54,20 +54,6 @@ def build_c3_clinical_tensor(excel_path, climate_df, ward_mapping, save_path):
         .reset_index(name="Complaints")
     )
 
-    # Align 2025-04-01..2025-09-30 Open-Meteo weather to 2026-04-01..2026-09-30 on exact week key
-    aligned_climate = climate_df[
-        (climate_df["Date"] >= "2025-04-01") & (climate_df["Date"] <= "2025-09-30")
-    ].copy()
-    aligned_climate["Date"] = (
-        (aligned_climate["Date"] + pd.DateOffset(years=1))
-        .dt.to_period("W-MON")
-        .dt.to_timestamp()
-    )
-    aligned_climate = aligned_climate.groupby(
-        ["Ward_Name", "Date"], as_index=False
-    ).agg({"Temp": "mean", "Rainfall": "sum"})
-    aligned_climate["date_aligned_climate"] = True
-
     weekly_cases["Date"] = to_week_key(weekly_cases["Date"])
     weekly_insp["Date"] = to_week_key(weekly_insp["Date"])
     weekly_comp["Date"] = to_week_key(weekly_comp["Date"])

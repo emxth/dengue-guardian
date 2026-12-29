@@ -184,8 +184,8 @@ with open(scaler_path, "w", encoding="utf-8") as f:
     json.dump(
         {
             "wards": wards,
-            "feature_mean": feat_mean.squeeze(0).tolist(),
-            "feature_std": feat_std.squeeze(0).tolist(),
+            "feature_mean": feat_mean.reshape(-1).tolist(),
+            "feature_std": feat_std.reshape(-1).tolist(),
             "target_mean": target_mean,
             "target_std": target_std,
         },
