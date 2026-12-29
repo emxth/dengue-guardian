@@ -14,38 +14,29 @@ WARD_COORDINATES = {
 }
 
 
-def fetch_historical_climate():
+def fetch_historical_climate(start_date="2021-01-01", end_date="2025-12-31"):
     """
-    Pulls 8 months of real historical climate data using Open-Meteo's Archive API
-    (which bypasses the 90-day limit). Years are then shifted to 2026 to
-    seamlessly fuse with the synthetic Component 3 clinical dataset.
+    Pulls multi-year historical climate data from Open-Meteo's Archive API
+    for all Kaduwela MOH wards.
     """
-    print("--- Fetching Climate Data from Open-Meteo Archive API ---")
-
+    print(f"--- Fetching Climate Data ({start_date} to {end_date}) ---")
     all_ward_data = []
+    url = "https://archive-api.open-meteo.com/v1/archive"
 
     for ward, coords in WARD_COORDINATES.items():
-        print(
-            f"Pulling historical data for {ward} (Lat: {coords['lat']}, Lon: {coords['lon']})..."
-        )
-
-        # Use the dedicated Archive API instead of the standard Forecast API
-        url = "https://archive-api.open-meteo.com/v1/archive"
+        print(f"Pulling {ward} ({coords['lat']}, {coords['lon']})...")
         params = {
             "latitude": coords["lat"],
             "longitude": coords["lon"],
-            "start_date": "2023-03-01",  # Real historical baseline
-            "end_date": "2023-10-31",  # 8 full months of data
+            "start_date": start_date,
+            "end_date": end_date,
             "daily": ["temperature_2m_mean", "precipitation_sum"],
             "timezone": "Asia/Colombo",
         }
 
-        response = requests.get(url, params=params)
-
+        response = requests.get(url, params=params, timeout=30)
         if response.status_code == 200:
-            data = response.json()
-            daily_data = data.get("daily", {})
-
+            daily_data = response.json().get("daily", {})
             df = pd.DataFrame(
                 {
                     "Date": pd.to_datetime(daily_data.get("time")),
@@ -53,59 +44,49 @@ def fetch_historical_climate():
                     "Rainfall": daily_data.get("precipitation_sum"),
                 }
             )
-
-            # Shift the dates to 2026 to merge perfectly with Component 3 case data
-            df["Date"] = df["Date"].apply(lambda x: x.replace(year=x.year + 3))
-
             df["Ward_Name"] = ward
             all_ward_data.append(df)
         else:
-            print(f"[ERROR] Failed to fetch data for {ward}: {response.text}")
+            print(f"[ERROR] Failed for {ward}: {response.text}")
 
-        # Respect the free tier API rate limits
         time.sleep(0.5)
 
-    # The pd.concat error occurred previously because this list was empty
-    final_df = pd.concat(all_ward_data, ignore_index=True)
-    return final_df
+    if not all_ward_data:
+        raise RuntimeError("No climate data fetched from Open-Meteo.")
+
+    return pd.concat(all_ward_data, ignore_index=True)
 
 
 def aggregate_to_weekly(daily_df):
-    """
-    Converts daily API data into the weekly format required by the STGNN model.
-    """
-    daily_df = daily_df.sort_values(by="Date")
-
+    """Converts daily climate data into weekly W-MON aggregates per ward."""
+    daily_df = daily_df.sort_values(by=["Ward_Name", "Date"])
     weekly_list = []
+
     for ward, group in daily_df.groupby("Ward_Name"):
-        weekly_data = (
+        weekly = (
             group.set_index("Date")
             .resample("W-MON")
             .agg({"Temp": "mean", "Rainfall": "sum"})
             .reset_index()
         )
-
-        weekly_data["Ward_Name"] = ward
-        weekly_list.append(weekly_data)
+        weekly["Ward_Name"] = ward
+        weekly_list.append(weekly)
 
     weekly_df = pd.concat(weekly_list, ignore_index=True)
-    return weekly_df.dropna()
+    weekly_df["Temp"] = weekly_df.groupby("Ward_Name")["Temp"].transform(
+        lambda s: s.ffill().bfill()
+    )
+    weekly_df["Rainfall"] = weekly_df["Rainfall"].fillna(0.0)
+    return weekly_df.sort_values(["Ward_Name", "Date"]).reset_index(drop=True)
 
 
 if __name__ == "__main__":
-    # 1. Pull historical data
     raw_climate_df = fetch_historical_climate()
-
-    # 2. Convert to Model Tensor Format
     weekly_tensor_data = aggregate_to_weekly(raw_climate_df)
 
-    print("\n--- Processed Weekly Tensor Data (Preview) ---")
-    print(weekly_tensor_data.head())
-
-    # 3. Save to data directory
-    BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
-    save_path = os.path.join(BASE_DIR, "data", "live_climate_tensor.csv")
+    base_dir = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
+    save_path = os.path.join(base_dir, "data", "live_climate_tensor.csv")
     os.makedirs(os.path.dirname(save_path), exist_ok=True)
-
     weekly_tensor_data.to_csv(save_path, index=False)
-    print(f"\n[SUCCESS] Live climate data saved to {save_path}")
+
+    print(f"[SUCCESS] Saved {len(weekly_tensor_data)} rows to {save_path}")
