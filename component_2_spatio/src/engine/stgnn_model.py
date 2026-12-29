@@ -1,74 +1,76 @@
 import torch
 import torch.nn.functional as F
-from torch.nn import LSTM, Linear
+from torch.nn import Dropout, LSTM, Linear, Parameter
 from torch_geometric.nn import GCNConv
 
 
 class AdaptiveSTGNN(torch.nn.Module):
-    def __init__(self, num_node_features, hidden_size=32):
+    def __init__(self, num_node_features, hidden_size=32, dropout_p=0.2):
         super().__init__()
         self.hidden_size = hidden_size
 
-        # 1. Spatial Layer: Learns the spillover between neighboring MOH wards
+        # Blend factor between static graph topology (1 - alpha) and climate similarity (alpha)
+        self.alpha = Parameter(torch.tensor(0.35))
+
+        # 1. Spatial Layer: Learns spillover across neighboring MOH wards
         self.gcn = GCNConv(num_node_features, hidden_size)
 
-        # 2. Temporal Layer: Learns the lag (Weather -> Mosquitoes -> Dengue)
+        # 2. Temporal Layer: Learns weather -> vector -> case lags
         self.lstm = LSTM(hidden_size, hidden_size, batch_first=True)
 
-        # 3. Output Layer: Predicts 3 distinct horizons (1-week, 2-week, 4-week ahead)
+        # 3. MC Dropout + Output Layer: 1-week, 2-week, and 4-week horizons
+        self.dropout = Dropout(p=dropout_p)
         self.linear = Linear(hidden_size, 3)
 
+    def compute_dynamic_edge_weight(self, x_t, edge_index):
+        """
+        Custom novelty: Climate-Weighted Dynamic Adjacency.
+        Weights existing ward edges by rainfall & temperature similarity at step t.
+        """
+        src, dst = edge_index[0], edge_index[1]
+        temp = x_t[:, 1]
+        rain = x_t[:, 2]
+
+        temp_diff = torch.abs(temp[src] - temp[dst])
+        rain_diff = torch.abs(rain[src] - rain[dst])
+        climate_sim = torch.exp(-(0.5 * temp_diff + 0.5 * rain_diff))
+
+        blend = torch.sigmoid(self.alpha)
+        edge_weight = (1.0 - blend) * torch.ones_like(climate_sim) + blend * climate_sim
+        return edge_weight
+
     def forward(self, x_seq, edge_index):
-        # x_seq shape: (Sequence_Length=8, Num_Wards=5, Num_Features=4)
+        # x_seq shape: (Sequence_Length, Num_Wards, Num_Features)
         seq_len = x_seq.size(0)
 
-        # Pass each week's data through the Graph Convolutional Network
         gcn_outputs = []
         for t in range(seq_len):
-            x_t = self.gcn(x_seq[t], edge_index)
+            edge_weight = self.compute_dynamic_edge_weight(x_seq[t], edge_index)
+            x_t = self.gcn(x_seq[t], edge_index, edge_weight=edge_weight)
             x_t = F.relu(x_t)
             gcn_outputs.append(x_t)
 
-        # Stack the spatial embeddings into a time sequence
-        # Shape becomes: (Sequence_Length, Num_Wards, Hidden_Size)
         gcn_seq = torch.stack(gcn_outputs)
-
-        # Reshape for the LSTM: (Num_Wards, Sequence_Length, Hidden_Size)
         lstm_in = gcn_seq.permute(1, 0, 2)
-
-        # Pass the sequence through the LSTM
         lstm_out, _ = self.lstm(lstm_in)
 
-        # Extract the final hidden state of the LSTM to make predictions
-        last_state = lstm_out[:, -1, :]  # Shape: (Num_Wards, Hidden_Size)
-
-        # Predict the 3 horizons for each ward
-        out = self.linear(last_state)  # Shape: (Num_Wards, 3)
-        return F.relu(out)  # ReLU ensures we don't predict negative dengue cases
+        last_state = self.dropout(lstm_out[:, -1, :])
+        out = self.linear(last_state)
+        return F.relu(out)
 
     def predict_with_uncertainty(self, x, edge_index, n_iter=50):
         """
         Executes Monte Carlo Dropout for Uncertainty Quantification.
-        Runs the forward pass N times with dropout enabled to generate a statistical distribution.
         """
-        self.eval()  # Freezes BatchNorm and standard layers
-
-        # Force only Dropout layers to remain in training mode
+        self.eval()
         for m in self.modules():
-            if m.__class__.__name__.startswith("Dropout"):
+            if isinstance(m, Dropout):
                 m.train()
 
         preds = []
         with torch.no_grad():
             for _ in range(n_iter):
-                # Run inference and stack the results
                 preds.append(self(x, edge_index).unsqueeze(0))
 
-        # preds_tensor shape: (n_iter, num_wards, forecast_horizon)
         preds_tensor = torch.cat(preds, dim=0)
-
-        # Calculate mean prediction and standard deviation (uncertainty)
-        mean_preds = preds_tensor.mean(dim=0)
-        std_preds = preds_tensor.std(dim=0)
-
-        return mean_preds, std_preds
+        return preds_tensor.mean(dim=0), preds_tensor.std(dim=0)
