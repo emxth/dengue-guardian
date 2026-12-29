@@ -1,77 +1,45 @@
 import json
 import os
+import sys
 
 import numpy as np
 import pandas as pd
 import torch
-from stgnn_model import AdaptiveSTGNN
 from torch import nn
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
+sys.path.append(os.path.join(BASE_DIR, "src"))
+
+from engine.detect_drift import (
+    build_edge_index,
+    build_stream_tensors,
+    load_scaler,
+    run_drift_detection,
+)
+from engine.stgnn_model import AdaptiveSTGNN
+
 DATA_DIR = os.path.join(BASE_DIR, "data")
-
-# 1. Load Data
-adj_df = pd.read_csv(os.path.join(DATA_DIR, "adjacency_matrix.csv"), index_col=0)
-base_df = pd.read_csv(os.path.join(DATA_DIR, "spatio_temporal_data.csv"))
-anomaly_df = pd.read_csv(os.path.join(DATA_DIR, "anomaly_data.csv"))
-
-source_nodes, target_nodes = [], []
-for i in range(len(adj_df.values)):
-    for j in range(len(adj_df.values)):
-        if adj_df.values[i][j] == 1 and i != j:
-            source_nodes.append(i)
-            target_nodes.append(j)
-edge_index = torch.tensor([source_nodes, target_nodes], dtype=torch.long)
-
-
 MODELS_DIR = os.path.join(BASE_DIR, "saved_models")
-with open(os.path.join(MODELS_DIR, "scaler_stats.json"), "r", encoding="utf-8") as f:
-    scaler = json.load(f)
-feat_mean = np.array(scaler["feature_mean"], dtype=np.float32)
-feat_std = np.array(scaler["feature_std"], dtype=np.float32)
-target_mean = float(scaler["target_mean"])
-target_std = float(scaler["target_std"])
 
 
-def build_tensors(df):
-    if "Rainfall_roll_4w" not in df.columns:
-        df = df.sort_values(["Ward_ID", "Week"]).copy()
-        df["Rainfall_roll_4w"] = df.groupby("Ward_ID")["Rainfall"].transform(
-            lambda s: s.rolling(4, min_periods=1).mean()
-        )
-    num_weeks = df["Week"].nunique()
-    num_wards = df["Ward_ID"].nunique()
-    features = np.zeros((num_weeks, num_wards, 4), dtype=np.float32)
-    targets = np.zeros((num_weeks, num_wards), dtype=np.float32)
-    weeks = sorted(df["Week"].unique())
-    for idx, w in enumerate(weeks):
-        w_data = df[df["Week"] == w].sort_values("Ward_ID")
-        features[idx] = w_data[
-            ["Dengue_Cases", "Temp", "Rainfall_roll_4w", "Fogging_Executed"]
-        ].values
-        targets[idx] = w_data["Dengue_Cases"].values
-    X, Y = [], []
-    for i in range(num_weeks - 8 - 4):
-        X.append(features[i : i + 8])
-        y_step = np.stack([targets[i + 8], targets[i + 9], targets[i + 11]], axis=1)
-        Y.append(y_step)
-    X_scaled = (np.array(X, dtype=np.float32) - feat_mean) / feat_std
-    Y_scaled = (np.array(Y, dtype=np.float32) - target_mean) / target_std
-    return torch.tensor(X_scaled, dtype=torch.float32), torch.tensor(
-        Y_scaled, dtype=torch.float32
+def build_scaled_tensors(df, scaler):
+    X_raw, Y_raw, _ = build_stream_tensors(df, seq_len=8)
+    if scaler is not None:
+        feat_mean, feat_std, target_mean, target_std = scaler
+        X_scaled = (X_raw - feat_mean) / feat_std
+        Y_scaled = (Y_raw - target_mean) / target_std
+    else:
+        X_scaled, Y_scaled = X_raw, Y_raw
+    return (
+        torch.tensor(X_scaled, dtype=torch.float32),
+        torch.tensor(Y_scaled, dtype=torch.float32),
     )
 
 
-X_base, Y_base = build_tensors(base_df)
-X_anom, Y_anom = build_tensors(anomaly_df)
-
-
-# 2. Elastic Weight Consolidation (EWC) Class
-class EWC:
+class AdaptiveEWC:
     def __init__(self, model, dataset, edge_index):
         self.model = model
         self.edge_index = edge_index
-        # Store original parameters
         self.params = {
             n: p.clone().detach()
             for n, p in model.named_parameters()
@@ -87,8 +55,8 @@ class EWC:
         }
         self.model.eval()
         criterion = nn.MSELoss()
-
         X_data, Y_data = dataset
+
         for i in range(len(X_data)):
             self.model.zero_grad()
             out = self.model(X_data[i], self.edge_index)
@@ -96,7 +64,7 @@ class EWC:
             loss.backward()
             for n, p in self.model.named_parameters():
                 if p.grad is not None:
-                    fisher[n] += p.grad.data.pow(2) / len(X_data)
+                    fisher[n] += p.grad.data.pow(2) / max(len(X_data), 1)
         return fisher
 
     def penalty(self, new_model):
@@ -107,82 +75,92 @@ class EWC:
         return loss
 
 
-# 3. Load Base Model & Register Fisher Information
-model = AdaptiveSTGNN(num_node_features=4, hidden_size=64)
-model_path = os.path.join(BASE_DIR, "saved_models", "stgnn_base.pt")
-model.load_state_dict(torch.load(model_path, weights_only=True))
+def evaluate_scaled_mse(model, X, Y, edge_index):
+    model.eval()
+    criterion = nn.MSELoss()
+    losses = []
+    with torch.no_grad():
+        for i in range(len(X)):
+            out = model(X[i], edge_index)
+            losses.append(float(criterion(out, Y[i]).item()))
+    return float(np.mean(losses))
 
-print("\n[INFO] Computing Fisher Information Matrix on Historical Data...")
-ewc = EWC(model, (X_base, Y_base), edge_index)
 
-# 4. Retraining Loop with Adaptive EWC Regularization
-optimizer = torch.optim.Adam(model.parameters(), lr=0.001)
-criterion = nn.MSELoss()
+def load_or_compute_drift_report():
+    report_path = os.path.join(MODELS_DIR, "drift_report.json")
+    if os.path.exists(report_path):
+        with open(report_path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    return run_drift_detection()
 
-model.eval()
-with torch.no_grad():
-    init_base_mse = float(
-        np.mean(
-            [
-                criterion(model(X_base[i], edge_index), Y_base[i]).item()
-                for i in range(len(X_base))
-            ]
-        )
+
+def main():
+    adj_df = pd.read_csv(os.path.join(DATA_DIR, "adjacency_matrix.csv"), index_col=0)
+    base_df = pd.read_csv(os.path.join(DATA_DIR, "spatio_temporal_data.csv"))
+    anomaly_df = pd.read_csv(os.path.join(DATA_DIR, "anomaly_data.csv"))
+    edge_index = build_edge_index(adj_df)
+
+    drift_report = load_or_compute_drift_report()
+    severity = float(drift_report.get("severity", 0.0))
+
+    scaler = load_scaler()
+    X_base, Y_base = build_scaled_tensors(base_df, scaler)
+    X_anom, Y_anom = build_scaled_tensors(anomaly_df, scaler)
+
+    model = AdaptiveSTGNN(num_node_features=4, hidden_size=64)
+    model_path = os.path.join(MODELS_DIR, "stgnn_base.pt")
+    model.load_state_dict(torch.load(model_path, weights_only=True))
+
+    pre_base_mse = evaluate_scaled_mse(model, X_base, Y_base, edge_index)
+    pre_anom_mse = evaluate_scaled_mse(model, X_anom, Y_anom, edge_index)
+
+    shift_ratio = pre_anom_mse / max(pre_base_mse, 1e-6)
+    base_lambda = 500.0
+    beta = 0.5
+    severity_scaled_lambda = base_lambda / (1.0 + beta * severity)
+    ewc_lambda = float(
+        np.clip(severity_scaled_lambda / max(shift_ratio, 1.0), 50.0, 500.0)
     )
-    init_anom_mse = float(
-        np.mean(
-            [
-                criterion(model(X_anom[i], edge_index), Y_anom[i]).item()
-                for i in range(len(X_anom))
-            ]
-        )
+
+    print("\n[INFO] Computing Fisher Information Matrix on Historical Data...")
+    ewc = AdaptiveEWC(model, (X_base, Y_base), edge_index)
+
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-4)
+    criterion = nn.MSELoss()
+
+    print(
+        f"[INFO] Adaptive EWC Retraining (severity={severity:.2f}, shift_ratio={shift_ratio:.2f}, lambda={ewc_lambda:.1f})..."
     )
-shift_ratio = init_anom_mse / max(init_base_mse, 1e-6)
-EWC_LAMBDA = float(np.clip(500.0 / max(shift_ratio, 1.0), 50.0, 500.0))
+    epochs = 60
+    for epoch in range(epochs):
+        model.train()
+        total_loss = 0.0
+        for i in range(len(X_anom)):
+            optimizer.zero_grad()
+            out = model(X_anom[i], edge_index)
+            task_loss = criterion(out, Y_anom[i])
+            loss = task_loss + ewc_lambda * ewc.penalty(model)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+            optimizer.step()
+            total_loss += float(task_loss.item())
 
-print(
-    f"\n[INFO] Retraining STGNN on Anomaly Stream using Continual Learning (shift_ratio={shift_ratio:.2f}, EWC lambda={EWC_LAMBDA:.1f})..."
-)
-model.train()
-for epoch in range(60):
-    total_loss = 0
-    for i in range(len(X_anom)):
-        optimizer.zero_grad()
-        out = model(X_anom[i], edge_index)
-        task_loss = criterion(out, Y_anom[i])
-        ewc_loss = EWC_LAMBDA * ewc.penalty(model)
+        if (epoch + 1) % 15 == 0:
+            print(
+                f"Epoch {epoch + 1:02d}/{epochs} | Task MSE: {total_loss / len(X_anom):.4f}"
+            )
 
-        loss = task_loss + ewc_loss
-        loss.backward()
-        optimizer.step()
-        total_loss += task_loss.item()
+    post_base_mse = evaluate_scaled_mse(model, X_base, Y_base, edge_index)
+    post_anom_mse = evaluate_scaled_mse(model, X_anom, Y_anom, edge_index)
 
-    if (epoch + 1) % 15 == 0:
-        print(f"Epoch {epoch + 1:02d}/60 | Task MSE: {total_loss / len(X_anom):.4f}")
+    print("\n--- Before vs. After Adaptive EWC (Scaled MSE) ---")
+    print(f"Historical Baseline MSE : {pre_base_mse:.4f} -> {post_base_mse:.4f}")
+    print(f"Anomaly Stream MSE    : {pre_anom_mse:.4f} -> {post_anom_mse:.4f}")
 
-# 5. Verify Memory Retention (Testing Old Baseline vs New Anomaly)
-model.eval()
-with torch.no_grad():
-    # Performance on old historical data
-    base_preds = [
-        criterion(model(X_base[i], edge_index), Y_base[i]).item()
-        for i in range(len(X_base))
-    ]
-    avg_base_mse = np.mean(base_preds)
+    adapted_save_path = os.path.join(MODELS_DIR, "stgnn_adapted_ewc.pt")
+    torch.save(model.state_dict(), adapted_save_path)
+    print(f"[SUCCESS] Saved adapted weights to {adapted_save_path}")
 
-    # Performance on new anomalous stream
-    anom_preds = [
-        criterion(model(X_anom[i], edge_index), Y_anom[i]).item()
-        for i in range(len(X_anom))
-    ]
-    avg_anom_mse = np.mean(anom_preds)
 
-print("\n--- Continual Learning Verification ---")
-print(f"Historical Task Memory Retention (Baseline MSE): {avg_base_mse:.2f}")
-print(f"Adapted Climate Anomaly Performance (Anomaly MSE): {avg_anom_mse:.2f}")
-print("[SUCCESS] Model successfully adapted without catastrophic forgetting!")
-
-# Save adapted weights
-adapted_save_path = os.path.join(BASE_DIR, "saved_models", "stgnn_adapted_ewc.pt")
-torch.save(model.state_dict(), adapted_save_path)
-print(f"Adapted weights saved to: {adapted_save_path}")
+if __name__ == "__main__":
+    main()
