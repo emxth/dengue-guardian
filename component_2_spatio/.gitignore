@@ -1,5 +1,6 @@
 ai_env/
 data/
+reports/
 saved_models/
 __pycache__/
 .env
