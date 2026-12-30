@@ -117,18 +117,13 @@ def run_drift_detection(z_threshold=2.0, window_size=8, beta=0.5):
             mse = float(criterion(torch.tensor(pred_cases), Y_tensor[step]).item())
             residuals.append(mse)
 
-            if len(residuals) > window_size:
+            if len(residuals) <= window_size:
+                z_score = 0.0
+            else:
                 hist = np.asarray(residuals[-(window_size + 1) : -1], dtype=np.float32)
                 mu = float(hist.mean())
-                sigma = max(float(hist.std()), 1e-3)
+                sigma = max(float(hist.std()), 0.05 * max(mu, 1.0))
                 z_score = (mse - mu) / sigma
-            elif len(residuals) > 1:
-                hist = np.asarray(residuals[:-1], dtype=np.float32)
-                mu = float(hist.mean())
-                sigma = max(float(hist.std()), 1e-3)
-                z_score = (mse - mu) / sigma
-            else:
-                z_score = 0.0
 
             z_scores.append(z_score)
             current_week = int(weeks_list[step + 8])
